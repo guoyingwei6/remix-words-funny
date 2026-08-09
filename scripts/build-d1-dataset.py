@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, TextIO
+from urllib.error import URLError
 
 CATALOG_URL = "https://raw.githubusercontent.com/kajweb/dict/master/bookLists.txt"
 BOOKS_API = "https://api.github.com/repos/kajweb/dict/contents/book?ref=master"
@@ -23,11 +25,18 @@ def request_json(url: str) -> Any:
         return json.load(response)
 
 
-def download(url: str, target: Path) -> None:
+def download(url: str, target: Path, attempts: int = 4) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        target.write_bytes(response.read())
+    for attempt in range(1, attempts + 1):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=120) as response:
+                target.write_bytes(response.read())
+            return
+        except (OSError, URLError):
+            if attempt == attempts:
+                raise
+            time.sleep(2 ** (attempt - 1))
 
 
 def sql(value: Any) -> str:
