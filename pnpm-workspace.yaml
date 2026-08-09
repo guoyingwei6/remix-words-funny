@@ -1,0 +1,7 @@
+allowBuilds:
+  '@heroui/shared-utils': true
+  esbuild: true
+  sharp: true
+  workerd: true
+minimumReleaseAgeExclude:
+  - '@cloudflare/workers-types@5.20260809.1'

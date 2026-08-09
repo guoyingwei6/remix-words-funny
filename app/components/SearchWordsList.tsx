@@ -44,7 +44,7 @@ export const SearchWordsList = () => {
 
   useEffect(() => {
     topRef.current?.scrollIntoView({ block: "end" });
-  }, [bookSlug, topRef]);
+  }, [bookSlug, searchWord]);
 
   const renderContent = () => {
     if (allWords.length === 0) {
@@ -68,7 +68,7 @@ export const SearchWordsList = () => {
     return (
       <div className="flex w-full flex-col">
         {allWords.map((item, index) => {
-          return <WordListIem item={item} key={index} />;
+          return <WordListIem item={item} key={item.Word.slug || index} />;
         })}
         {renderEnd()}
       </div>

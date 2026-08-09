@@ -11,6 +11,7 @@ export const SettingButton = () => {
     <Button
       isIconOnly
       variant="light"
+      aria-label="打开学习设置"
       onPress={() => setIsSettingModalOpen(true)}
     >
       <LuIcon icon={Settings} />

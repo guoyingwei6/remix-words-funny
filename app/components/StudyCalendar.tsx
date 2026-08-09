@@ -2,16 +2,15 @@ import { Tooltip } from "@heroui/react";
 import { useQuery } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { useAtomValue } from "jotai";
-import { useEffect } from "react";
 import { Activity, ActivityCalendar } from "react-activity-calendar";
-import { isProfileModalOpenAtom } from "~/common/store";
+import { isSettingModalOpenAtom } from "~/common/store";
 import { trpcClient } from "~/common/trpc";
 import { useAppTheme } from "~/hooks/useAppTheme";
 
 const getCalendarData = (
   studyCalendar: {
     wordSlug: string;
-    updatedAt: Date;
+    updatedAt: Date | string | number;
   }[] = [],
 ) => {
   const _studyCalendar = studyCalendar.map((e) => ({
@@ -44,24 +43,17 @@ const getCalendarData = (
 
 export const StudyCalendar = () => {
   const { isDarkMode } = useAppTheme();
-
-  const isProfileModalOpen = useAtomValue(isProfileModalOpenAtom);
+  const isSettingModalOpen = useAtomValue(isSettingModalOpenAtom);
 
   const getStudyCalendarQuery = useQuery(
     trpcClient.loader.getStudyCalendar.queryOptions(undefined, {
-      enabled: isProfileModalOpen,
+      enabled: isSettingModalOpen,
     }),
   );
 
   const { studyCalendar = [] } = getStudyCalendarQuery.data || {};
 
   const calendarData = getCalendarData(studyCalendar);
-
-  useEffect(() => {
-    if (isProfileModalOpen) {
-      getStudyCalendarQuery.refetch();
-    }
-  }, [isProfileModalOpen]);
 
   return (
     <ActivityCalendar

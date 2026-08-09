@@ -8,7 +8,6 @@ import {
 import { trpcClient } from "~/common/trpc";
 import { IWordItem } from "~/common/types";
 import { useMobile } from "~/hooks/useMobile";
-import { useMyUserInfo } from "~/hooks/useMyUserInfo";
 import { DoneWordButton } from "./DoneWordButton";
 import { UnDoneWordButton } from "./UnDoneWordButton";
 
@@ -20,11 +19,10 @@ export const WordListIem = ({ item }: { item: IWordItem }) => {
   const { isMobile } = useMobile();
 
   const {
-    Book: { name: bookName } = {},
+    Book,
     Word: { slug: wordSlug, word },
   } = item;
-
-  const { isLogin } = useMyUserInfo();
+  const bookName = Book?.name;
 
   const getIsWordDoneQuery = useQuery(
     trpcClient.loader.getIsWordDone.queryOptions(
@@ -38,8 +36,6 @@ export const WordListIem = ({ item }: { item: IWordItem }) => {
   const isWordDone = !!getIsWordDoneQuery.data?.isWordDone;
 
   const renderAction = () => {
-    if (!isLogin) return null;
-
     if (getIsWordDoneQuery.isFetching) {
       return (
         <Button
@@ -56,9 +52,6 @@ export const WordListIem = ({ item }: { item: IWordItem }) => {
       return (
         <DoneWordButton
           wordSlug={wordSlug}
-          onPress={() => {
-            getIsWordDoneQuery.refetch();
-          }}
         />
       );
     }
@@ -66,9 +59,6 @@ export const WordListIem = ({ item }: { item: IWordItem }) => {
     return (
       <UnDoneWordButton
         wordSlug={wordSlug}
-        onPress={() => {
-          getIsWordDoneQuery.refetch();
-        }}
       />
     );
   };
@@ -80,6 +70,15 @@ export const WordListIem = ({ item }: { item: IWordItem }) => {
         setWordDetailSlug(wordSlug);
         isMobile && setIsWordDetailPanelDrawerOpen(true);
       }}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          setWordDetailSlug(wordSlug);
+          isMobile && setIsWordDetailPanelDrawerOpen(true);
+        }
+      }}
     >
       <div className="flex flex-col justify-center gap-1">
         <div className="font-merriweathers text-4xl">{word}</div>
@@ -87,7 +86,13 @@ export const WordListIem = ({ item }: { item: IWordItem }) => {
           <small className="text-foreground-400">{bookName}</small>
         )}
       </div>
-      {renderAction()}
+      <div
+        className="shrink-0"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        {renderAction()}
+      </div>
     </div>
   );
 };

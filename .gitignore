@@ -1,11 +1,18 @@
-!.env.example
+.env
+.dev.vars
+!.dev.vars.example
 .DS_Store
 .react-router
 build
+dist
 node_modules
 *.tsbuildinfo
 .local
 drizzle
+data
+.cache
+__pycache__/
+*.py[cod]
+.agent-workbench
 
-# Uncomment .env when deploy to production
-# .env
+.wrangler

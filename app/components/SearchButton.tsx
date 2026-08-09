@@ -11,6 +11,7 @@ export const SearchButton = () => {
     <Button
       isIconOnly
       variant="light"
+      aria-label="搜索单词"
       onPress={() => {
         setIsSearchBarOpenAtom(true);
       }}

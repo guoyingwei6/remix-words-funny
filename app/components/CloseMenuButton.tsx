@@ -11,6 +11,7 @@ export const CloseMenuButton = () => {
     <Button
       isIconOnly
       variant="light"
+      aria-label="关闭词书菜单"
       className="flex xl:hidden"
       onPress={() => {
         setIsBooksPanelDrawerOpen(false);

@@ -11,12 +11,10 @@ import { IPageWordsParams, ListTabType } from "~/common/types";
 import { LuIcon } from "~/components/LuIcon";
 import { WordListIem } from "~/components/WordListIem";
 import { useDebounceSearchWord } from "~/hooks/useDebounceSearchWord";
-import { useMyUserInfo } from "~/hooks/useMyUserInfo";
 
 export const BookWordsList = () => {
   const { bookSlug = "" } = useParams<IPageWordsParams>();
   const { searchWord } = useDebounceSearchWord();
-  const { isLogin } = useMyUserInfo();
   const listTab = useAtomValue(listTabAtom);
 
   const getWordsOfBookQuery = useInfiniteQuery(
@@ -38,8 +36,7 @@ export const BookWordsList = () => {
       },
       {
         getNextPageParam: ({ nextCursor }) => nextCursor,
-        enabled:
-          isLogin && !!bookSlug && !searchWord && listTab === ListTabType.DONE,
+        enabled: !!bookSlug && !searchWord && listTab === ListTabType.DONE,
       },
     ),
   );
@@ -51,11 +48,7 @@ export const BookWordsList = () => {
       },
       {
         getNextPageParam: ({ nextCursor }) => nextCursor,
-        enabled:
-          isLogin &&
-          !!bookSlug &&
-          !searchWord &&
-          listTab === ListTabType.UNDONE,
+        enabled: !!bookSlug && !searchWord && listTab === ListTabType.UNDONE,
       },
     ),
   );
@@ -81,10 +74,6 @@ export const BookWordsList = () => {
 
   const wordsQuery = wordsQueryMap[listTab];
   const wordsQueryData = wordsQueryDataMap[listTab];
-
-  useEffect(() => {
-    wordsQuery.refetch();
-  }, [listTab]);
 
   const [sentryRef, { rootRef }] = useInfiniteScroll({
     loading: wordsQuery.isFetching,
@@ -124,7 +113,7 @@ export const BookWordsList = () => {
     return (
       <div className="flex flex-col">
         {wordsQueryData.map((item, index) => {
-          return <WordListIem item={item} key={index} />;
+          return <WordListIem item={item} key={item.Word.slug || index} />;
         })}
         {renderEnd()}
       </div>

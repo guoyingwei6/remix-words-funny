@@ -20,7 +20,8 @@ import {
   ScrollRestoration,
 } from "react-router";
 import { queryClient } from "~/common/queryClient";
-import { trpcServer } from "~/common/trpc";
+import { getDb } from "~/.server/db";
+import { appRouter } from "~/.server/router";
 import { AppLayout } from "~/components/AppLayout";
 import { GlobalComponents } from "~/components/GlobalComponents";
 import globalStyle from "~/styles/global.css?url";
@@ -40,12 +41,14 @@ export const links: LinksFunction = () => {
 };
 
 export const loader = async (args: Route.LoaderArgs) => {
-  const [{ myUserInfo }, { allBooks }, { starBooks }] = await Promise.all([
-    trpcServer(args.request).loader.getMyUserInfo.query(),
-    trpcServer(args.request).loader.getAllBooks.query(),
-    trpcServer(args.request).loader.getStarBooks.query(),
+  const caller = appRouter.createCaller({
+    db: getDb(args.context.cloudflare.env.DB),
+  });
+  const [{ allBooks }, { starBooks }] = await Promise.all([
+    caller.loader.getAllBooks(),
+    caller.loader.getStarBooks(),
   ]);
-  return { myUserInfo, allBooks, starBooks };
+  return { allBooks, starBooks };
 };
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -79,14 +82,14 @@ export function Layout({ children }: { children: ReactNode }) {
 }
 
 export default function App({
-  loaderData: { myUserInfo, allBooks, starBooks },
+  loaderData: { allBooks, starBooks },
 }: Route.ComponentProps) {
   return (
     <NextThemesProvider attribute="class" defaultTheme="light">
       <HeroUIProvider>
         <QueryClientProvider client={queryClient}>
           <AppLayout allBooks={allBooks} starBooks={starBooks}>
-            <Outlet context={{ myUserInfo }} />
+            <Outlet />
           </AppLayout>
           <GlobalComponents />
         </QueryClientProvider>

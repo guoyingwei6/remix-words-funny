@@ -12,6 +12,7 @@ export const CloseSearchBarButton = () => {
     <Button
       isIconOnly
       variant="light"
+      aria-label="关闭搜索"
       onPress={() => {
         setSearchWord("");
         setIsSearchBarOpenAtom(false);

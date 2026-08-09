@@ -1,4 +1,4 @@
-import { Spinner } from "@heroui/react";
+import { Button, Spinner } from "@heroui/react";
 import { useQuery } from "@tanstack/react-query";
 import { useAtomValue, useSetAtom } from "jotai";
 import { SearchX } from "lucide-react";
@@ -10,11 +10,11 @@ import {
 } from "~/common/store";
 import { trpcClient } from "~/common/trpc";
 import { CloseWordDetailDrawerButton } from "./CloseWordDetailDrawerButton";
+import { DoneWordButton } from "./DoneWordButton";
 import { LuIcon } from "./LuIcon";
+import { UnDoneWordButton } from "./UnDoneWordButton";
 import { WordAudioButton } from "./WordAudioButton";
 import { WordCognates } from "./WordCognates";
-import { WordCommentForm } from "./WordCommentForm";
-import { WordCommentsList } from "./WordCommentsList";
 import { WordPhrases } from "./WordPhrases";
 import { WordSentences } from "./WordSentences";
 import { WordSynonyms } from "./WordSynonyms";
@@ -26,7 +26,6 @@ export const WordDetailPanel = () => {
   const setIsWordDetailPanelDrawerOpen = useSetAtom(
     isWordDetailPanelDrawerOpenAtom,
   );
-
   const getWordDetailQuery = useQuery(
     trpcClient.loader.getWordDetail.queryOptions(
       {
@@ -35,6 +34,16 @@ export const WordDetailPanel = () => {
       { enabled: !!wordDetailSlug },
     ),
   );
+
+  const getIsWordDoneQuery = useQuery(
+    trpcClient.loader.getIsWordDone.queryOptions(
+      { wordSlug: wordDetailSlug },
+      { enabled: !!wordDetailSlug },
+    ),
+  );
+  const isWordDone = getIsWordDoneQuery.data?.isWordDone;
+  const isWordDoneLoading =
+    getIsWordDoneQuery.isFetching && getIsWordDoneQuery.data === undefined;
 
   const { wordDetail } = getWordDetailQuery?.data || {};
 
@@ -86,6 +95,30 @@ export const WordDetailPanel = () => {
           </div>
         )}
 
+        <div className="flex items-center gap-2">
+          <span className="text-foreground-500 text-sm">学习状态</span>
+          {isWordDoneLoading ? (
+            <Button
+              variant="light"
+              isIconOnly
+              size="sm"
+              isLoading
+              aria-label="查询学习状态"
+            />
+          ) : isWordDone ? (
+            <UnDoneWordButton
+              wordSlug={wordDetailSlug}
+            />
+          ) : (
+            <DoneWordButton
+              wordSlug={wordDetailSlug}
+            />
+          )}
+          <span className="text-foreground-400 text-sm">
+            {isWordDoneLoading ? "查询中..." : isWordDone ? "已掌握" : "未掌握"}
+          </span>
+        </div>
+
         {!!remember && (
           <div className="border-primary bg-primary-50 box-content rounded-lg border p-2">
             {remember}
@@ -103,8 +136,6 @@ export const WordDetailPanel = () => {
       <WordSentences />
       <WordSynonyms />
       <WordCognates />
-      <WordCommentForm />
-      <WordCommentsList />
     </div>
   );
 };

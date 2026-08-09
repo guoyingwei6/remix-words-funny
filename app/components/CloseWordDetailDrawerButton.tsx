@@ -13,6 +13,7 @@ export const CloseWordDetailDrawerButton = () => {
     <Button
       isIconOnly
       variant="light"
+      aria-label="关闭单词详情"
       className="flex xl:hidden"
       onPress={() => {
         setIsWordDetailPanelDrawerOpen(false);

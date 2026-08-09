@@ -1,8 +1,8 @@
 import { Button } from "@heroui/react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
+import { invalidateStudyProgressQueries } from "~/common/queryInvalidation";
 import { trpcClient } from "~/common/trpc";
-import { useMyUserInfo } from "~/hooks/useMyUserInfo";
 import { LuIcon } from "./LuIcon";
 
 export const UnDoneWordButton = ({
@@ -10,9 +10,9 @@ export const UnDoneWordButton = ({
   onPress,
 }: {
   wordSlug: string;
-  onPress?: Function;
+  onPress?: () => void | Promise<void>;
 }) => {
-  const { isLogin } = useMyUserInfo();
+  const queryClient = useQueryClient();
   const unDoneWordMutation = useMutation(
     trpcClient.action.unDoneWord.mutationOptions(),
   );
@@ -23,11 +23,11 @@ export const UnDoneWordButton = ({
       isIconOnly
       size="sm"
       color="success"
-      isDisabled={!isLogin}
-      title={!isLogin ? "请先登录" : ""}
+      aria-label="取消已掌握"
       isLoading={unDoneWordMutation.isPending}
       onPress={async () => {
         await unDoneWordMutation.mutateAsync({ wordSlug });
+        await invalidateStudyProgressQueries(queryClient);
         await onPress?.();
       }}
     >

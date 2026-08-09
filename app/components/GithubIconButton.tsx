@@ -6,7 +6,7 @@ export const GithubIconButton = () => {
 
   return (
     <a href="https://github.com/SteveSuv/remix-words-funny" target="_blank">
-      <Button variant="light" isIconOnly>
+      <Button variant="light" isIconOnly aria-label="查看 GitHub 源码">
         <Image
           alt="github"
           src={isDarkMode ? "/svgs/github_dark.svg" : "/svgs/github_light.svg"}

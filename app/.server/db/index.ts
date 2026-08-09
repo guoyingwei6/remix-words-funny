@@ -1,7 +1,7 @@
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
+import { drizzle } from "drizzle-orm/d1";
 import * as schema from "./schema";
 
-const client = postgres(process.env.DATABASE_URL);
+export const getDb = (database: D1Database) =>
+  drizzle(database, { schema });
 
-export const db = drizzle(client, { schema });
+export type Database = ReturnType<typeof getDb>;

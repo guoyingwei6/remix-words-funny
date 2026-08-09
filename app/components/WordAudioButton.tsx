@@ -18,11 +18,17 @@ export const WordAudioButton = ({ word }: { word: string }) => {
     <>
       <Button
         isIconOnly
-        isDisabled={isPlaying}
         variant="flat"
         size="sm"
+        aria-label={isPlaying ? "暂停发音" : "播放发音"}
         onPress={() => {
-          audioRef.current?.play();
+          const audio = audioRef.current;
+          if (!audio) return;
+          if (audio.paused) {
+            void audio.play().catch(() => setIsPlaying(false));
+          } else {
+            audio.pause();
+          }
         }}
       >
         <LuIcon
@@ -39,7 +45,13 @@ export const WordAudioButton = ({ word }: { word: string }) => {
         onEnded={() => {
           setIsPlaying(false);
         }}
-        src={`http://dict.youdao.com/dictvoice?type=0&audio=${word.trim().toLowerCase()}`}
+        onPause={() => {
+          setIsPlaying(false);
+        }}
+        onError={() => {
+          setIsPlaying(false);
+        }}
+        src={`https://dict.youdao.com/dictvoice?type=0&audio=${encodeURIComponent(word.trim().toLowerCase())}`}
       />
     </>
   );

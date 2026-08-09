@@ -11,6 +11,7 @@ export const OpenMenuButton = () => {
     <Button
       isIconOnly
       variant="light"
+      aria-label="打开词书菜单"
       className="flex xl:hidden"
       onPress={() => {
         setIsBooksPanelDrawerOpen(true);

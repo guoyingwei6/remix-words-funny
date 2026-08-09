@@ -8,7 +8,7 @@ const handleRequest = (args: Route.LoaderArgs | Route.ActionArgs) => {
     endpoint: "/trpc",
     req: args.request,
     router: appRouter,
-    createContext: createTRPCContext,
+    createContext: (ctx) => createTRPCContext(ctx, args.context.cloudflare.env),
   });
 };
 
