@@ -8,6 +8,7 @@ import json
 import sys
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, TextIO
 
@@ -51,19 +52,29 @@ def source_archives(
     if source_dir:
         archives = sorted(source_dir.glob("*.zip"))
     else:
-        archives = []
+        entries = []
         for entry in request_json(BOOKS_API):
             name = entry.get("name", "")
             url = entry.get("download_url")
             if not name.endswith(".zip") or not url:
                 continue
-            target = cache_dir / "book" / name
             if dataset == "ielts" and "IELTS" not in name.upper():
                 continue
+            entries.append((name, url))
+
+        def ensure_archive(entry: tuple[str, str]) -> Path:
+            name, url = entry
+            target = cache_dir / "book" / name
             if not target.exists():
                 print(f"下载 {name}", file=sys.stderr)
                 download(url, target)
-            archives.append(target)
+            return target
+
+        # GitHub Raw can be latency-bound when fetching the complete library.
+        # A small worker pool keeps full-dataset generation practical while
+        # preserving the catalog order returned by the API.
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(entries)))) as executor:
+            archives = list(executor.map(ensure_archive, entries))
     if dataset == "ielts":
         archives = [path for path in archives if "IELTS" in path.name.upper()]
     if not archives:
