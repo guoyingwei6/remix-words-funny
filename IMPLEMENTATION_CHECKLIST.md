@@ -75,6 +75,16 @@
 - [x] 不提交真实密钥、账号、Cookie 或下载令牌
 - [x] 根代理完成代码审查、差异审查和最终验收
 
+## 生产上线
+
+- [x] 推送到 `guoyingwei6/remix-words-funny` 的 `serverless` 分支
+- [x] 创建并迁移生产 D1 数据库 `wordsfunny`
+- [x] 导入完整 81 本词书、153,009 个单词，远程 D1 约 308.49 MB
+- [x] 部署 Cloudflare Worker 并绑定 `words.guoyingwei.top`
+- [x] 禁用默认 `workers.dev` 入口，实测返回 404
+- [x] 在线验证词书列表、雅思词表、单词详情、设置弹窗和学习日历，控制台无错误
+- [ ] 配置 Cloudflare Access：仅允许 `guoyingwei6@outlook.com`，Session Duration 为 1 month（当前 Wrangler OAuth 可读 Access 应用但无写权限，需在 Zero Trust 控制台完成）
+
 ## 分工
 
 - [x] Luna 前端代理：组件与交互精简，负责 `app/components/`、`app/routes/` 的页面部分和样式
