@@ -49,7 +49,7 @@
 - [x] 已掌握/未掌握切换可用
 - [x] 学习日历可用
 - [x] 桌面与移动端布局可用
-- [x] 暗色模式可用
+- [x] 跟随设备 / 浅色 / 深色三态主题可用，首次访问默认跟随设备
 
 ## 后端/API
 
@@ -83,7 +83,8 @@
 - [x] 部署 Cloudflare Worker 并绑定 `words.guoyingwei.top`
 - [x] 禁用默认 `workers.dev` 入口，实测返回 404
 - [x] 在线验证词书列表、雅思词表、单词详情、设置弹窗和学习日历，控制台无错误
-- [ ] 配置 Cloudflare Access：仅允许 `guoyingwei6@outlook.com`，Session Duration 为 1 month（当前 Wrangler OAuth 可读 Access 应用但无写权限，需在 Zero Trust 控制台完成）
+- [x] 配置 Cloudflare Access：仅允许 `guoyingwei6@outlook.com`，未登录访问实测跳转到 Access 登录页
+- [ ] 将 Access 应用级 Session Duration 从当前 `24 hours` 改为 `1 month`
 
 ## 分工
 
