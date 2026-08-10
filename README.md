@@ -1,8 +1,26 @@
-# WordsFunny Cloudflare 单用户版
+# WordsFunny Cloudflare Serverless 单用户版
 
-这是基于 [SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny) 改造的单用户自部署版本。应用运行在 Cloudflare Workers，词典和学习进度保存在 Cloudflare D1，不再需要 PostgreSQL、Docker、独立服务器、邮件服务或应用内账号系统。
+这是在上游项目 [SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny) 基础上改造的 [Cloudflare Serverless 分支](https://github.com/guoyingwei6/remix-words-funny/tree/serverless)。目标是在尽量保留核心背单词体验的同时，把部署成本和个人维护成本降到最低：应用运行在 Cloudflare Workers，词典和学习进度保存在 Cloudflare D1，不再需要 PostgreSQL、Docker、VPS、PM2、SMTP 邮件服务或应用内账号系统。
 
-## 保留的功能
+## 相较上游版本的特点
+
+| 方面         | 上游版本                                         | 本 Serverless 版本                                                             |
+| ------------ | ------------------------------------------------ | ------------------------------------------------------------------------------ |
+| 部署方式     | Node.js 服务，通过 Docker 或 PM2 部署            | Cloudflare Workers + Static Assets，一条 Wrangler 命令部署                     |
+| 数据库       | PostgreSQL                                       | Cloudflare D1（SQLite），无需单独维护数据库服务                                |
+| 使用定位     | 带账号和社区互动的多用户网站                     | 一套部署共享一份进度，优先服务个人使用                                         |
+| 访问保护     | 站内邮箱验证码、JWT 和用户系统，需要邮件服务     | 应用内部无账号；可选 Cloudflare Access 邮箱一次性 PIN，无需保存密码或配置 SMTP |
+| 词库初始化   | 手工下载 PikPak CSV，并按表导入 PostgreSQL       | 脚本直接下载公开词库、规范化并生成 D1 SQL，支持自动缓存和分片                  |
+| 词库范围     | 上游校验目标为 152,543 个单词                    | 支持 `all` 完整模式和 `ielts` 雅思模式；完整模式实测 81 本、153,009 个单词     |
+| 核心学习功能 | 词书、搜索、详情、发音、收藏、掌握状态、学习日历 | 保留上述核心功能，并将状态改为单安装实例共享                                   |
+| 社区功能     | 用户头像、评论、回复、投票                       | 为简化个人部署而删除                                                           |
+| 显示模式     | 浅色 / 深色                                      | 跟随设备 / 浅色 / 深色，首次访问默认跟随设备                                   |
+| HTTPS 兼容   | 发音资源使用 HTTP，HTTPS 页面可能被浏览器拦截    | 发音地址改为 HTTPS，并补充播放、暂停及错误状态处理                             |
+| 免费自部署   | 需要自行承担服务器和 PostgreSQL 资源             | 面向 Cloudflare 免费额度设计；个人低频使用通常无需 VPS                         |
+
+这不是上游多用户系统的等价替代品：所有访问者默认共享同一份收藏和学习进度。如果要让不同用户拥有彼此隔离的进度，需要进一步为状态表增加用户维度；仅在 Cloudflare Access 中放行多个邮箱并不会自动实现数据隔离。
+
+## 核心功能
 
 - 浏览和收藏词书
 - 全部、未掌握、已掌握单词列表
@@ -10,9 +28,9 @@
 - 音标、发音、记忆法、释义、词组、例句、同义词和同根词
 - 标记掌握或取消掌握
 - 学习日历和累计学习进度
-- 暗色模式和移动端布局
+- 跟随设备、浅色、深色三态主题和移动端布局
 
-本版本删除了注册、登录、验证码、密码、头像、评论和投票。默认情况下，知道网址的人都能访问并修改同一份学习进度；需要限制访问时，可以在 Cloudflare 控制台免费启用 Access 邮箱保护。
+本版本删除了注册、登录、站内验证码、密码、头像、评论和投票。默认情况下，知道网址的人都能访问并修改同一份学习进度；需要限制访问时，可以在 Cloudflare 控制台启用 Access 邮箱保护。Access 只负责保护入口，应用内部仍然是一份单用户共享状态。
 
 ## 技术架构
 
@@ -31,10 +49,10 @@
 - 一个 Cloudflare 账号
 - Wrangler 登录状态：`pnpm exec wrangler login`
 
-先克隆你自己的 fork，或者直接克隆本仓库：
+直接克隆本仓库的 `serverless` 分支；如果已经 fork，也要切换到同名分支：
 
 ```bash
-git clone https://github.com/你的用户名/remix-words-funny.git
+git clone --branch serverless https://github.com/guoyingwei6/remix-words-funny.git
 cd remix-words-funny
 pnpm install
 ```
@@ -45,7 +63,7 @@ pnpm install
 pnpm exec wrangler d1 create wordsfunny
 ```
 
-命令会返回一个 `database_id`。把 `wrangler.jsonc` 中的全零占位 ID 替换为真实 ID：
+命令会返回一个 `database_id`。把 `wrangler.jsonc` 中现有部署的 `database_id` 替换为你新建数据库的 ID；不要直接复用原部署 ID：
 
 ```jsonc
 "database_id": "这里填写 Cloudflare 返回的 database_id"
@@ -126,7 +144,7 @@ pnpm exec wrangler deploy --dry-run
 pnpm deploy
 ```
 
-部署完成后，Wrangler 会输出一个 `*.workers.dev` 地址。以后更新代码，只需要重新执行 `pnpm deploy`；除非数据库结构或词库改变，不必重复迁移和导入。
+部署前还要把 `wrangler.jsonc` 中的自定义域名改成你自己的域名，或者暂时删除 `routes` 配置并使用 Worker 默认地址。部署完成后，Wrangler 会输出实际生效的路由。以后更新代码只需要重新执行 `pnpm deploy`；除非数据库结构或词库改变，不必重复迁移和导入。
 
 ## 可选：只允许自己的邮箱访问
 
@@ -152,6 +170,6 @@ Cloudflare Access 不需要修改本项目代码，也不需要在应用中重�
 
 ## 数据与许可证提醒
 
-截至本次改造时，原项目及 `kajweb/dict` 词库仓库没有发现清晰的开源许可证。个人自用部署与公开再发布不是同一风险等级。建议将 fork 设为私有，仅作个人学习；在公开发布源码、镜像、预构建数据库或提供公开服务前，应先取得原作者和词库权利方许可。
+截至本次改造时，原项目的 `package.json` 标注为 MIT，但仓库根目录未附独立的 `LICENSE` 文本；`kajweb/dict` 词库仓库也没有发现清晰的授权说明。个人自用部署与公开再发布不是同一风险等级。在公开发布镜像、预构建数据库或提供公开服务前，建议先确认原作者和词库权利方的授权范围。
 
-本项目不会提交 Cloudflare Token、账号、Cookie、真实数据库 ID 或其他凭据。
+本项目不会提交 Cloudflare Token、Cookie、密码或其他认证凭据。Wrangler 配置中的账号资源 ID 不是密钥，但自行部署时必须替换为自己账号下创建的资源。
