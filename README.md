@@ -57,13 +57,77 @@ cd remix-words-funny
 pnpm install
 ```
 
+## 部署前必须修改的配置
+
+> **不要直接使用仓库当前的 `wrangler.jsonc` 部署。** 其中的 D1 ID 和 `words.guoyingwei.top` 属于维护者的生产环境，其他 Cloudflare 账号无权使用。新部署至少必须替换数据库 ID，并修改或删除自定义域名路由。
+
+| `wrangler.jsonc` 配置                          | 是否需要修改       | 应该怎么处理                                                                                   |
+| ---------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------- |
+| `d1_databases[0].database_id`                  | **必须修改**       | 执行 `wrangler d1 create` 后，填入自己账号返回的 ID                                            |
+| `routes[0].pattern`                            | **必须修改或删除** | 有托管在同一 Cloudflare 账号中的域名，就改成自己的完整主机名；没有域名就删除整个 `routes` 字段 |
+| `name`                                         | 建议修改           | Worker 名称只需在自己的账号内可用，例如 `wordsfunny-yourname`                                  |
+| `database_name`                                | 建议保持不变       | 默认命令都使用 `wordsfunny`；如果改名，还要同步修改 `package.json` 中的 D1 命令                |
+| `binding`                                      | **不要修改**       | 必须保持为 `DB`，应用代码通过这个名称访问 D1                                                   |
+| `main`、`compatibility_date`、`migrations_dir` | 不需要修改         | 保持仓库默认值即可                                                                             |
+
+使用自定义域名时，配置应类似：
+
+```jsonc
+{
+  "name": "wordsfunny-yourname",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2025-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    {
+      "pattern": "words.example.com",
+      "custom_domain": true,
+    },
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wordsfunny",
+      "database_id": "替换为自己创建的 D1 ID",
+      "migrations_dir": "migrations",
+    },
+  ],
+}
+```
+
+如果暂时没有自定义域名，删除 `routes` 字段，部署后使用自己的 `workers.dev` 地址：
+
+```jsonc
+{
+  "name": "wordsfunny-yourname",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2025-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wordsfunny",
+      "database_id": "替换为自己创建的 D1 ID",
+      "migrations_dir": "migrations",
+    },
+  ],
+}
+```
+
+下面这些生产设置**不会随 Git 仓库复制**，需要部署者在自己的 Cloudflare 控制台另外配置：
+
+- 自定义域名必须属于部署者自己的 Cloudflare 账号；`custom_domain` 部署成功后通常会自动建立 DNS 绑定。
+- Cloudflare Access 应用、允许登录的邮箱、One-time PIN 和 1 个月会话时长需要重新创建。
+- 如果使用 Access 保护自定义域名，验证成功后还应关闭自己的默认 `workers.dev` 地址，防止绕过 Access。
+- 不配置 Access 也可以使用，但网站将公开访问，所有访问者会共享并修改同一份学习进度。
+
 ## 创建 D1 数据库
 
 ```bash
 pnpm exec wrangler d1 create wordsfunny
 ```
 
-命令会返回一个 `database_id`。把 `wrangler.jsonc` 中现有部署的 `database_id` 替换为你新建数据库的 ID；不要直接复用原部署 ID：
+命令会返回一个 `database_id`。按照上一节的清单，把它写入 `wrangler.jsonc`；不要直接复用仓库中的生产 ID：
 
 ```jsonc
 "database_id": "这里填写 Cloudflare 返回的 database_id"
