@@ -19,9 +19,9 @@ import {
   Scripts,
   ScrollRestoration,
 } from "react-router";
-import { queryClient } from "~/common/queryClient";
 import { getDb } from "~/.server/db";
 import { appRouter } from "~/.server/router";
+import { queryClient } from "~/common/queryClient";
 import { AppLayout } from "~/components/AppLayout";
 import { GlobalComponents } from "~/components/GlobalComponents";
 import globalStyle from "~/styles/global.css?url";
@@ -85,7 +85,7 @@ export default function App({
   loaderData: { allBooks, starBooks },
 }: Route.ComponentProps) {
   return (
-    <NextThemesProvider attribute="class" defaultTheme="light">
+    <NextThemesProvider attribute="class" defaultTheme="system" enableSystem>
       <HeroUIProvider>
         <QueryClientProvider client={queryClient}>
           <AppLayout allBooks={allBooks} starBooks={starBooks}>

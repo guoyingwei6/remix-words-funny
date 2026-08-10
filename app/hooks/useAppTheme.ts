@@ -1,18 +1,25 @@
 import { useTheme } from "next-themes";
 
-enum Theme {
-  LIGHT = "light",
-  DARK = "dark",
-}
+export type AppTheme = "system" | "light" | "dark";
+
+const themeOrder: AppTheme[] = ["system", "light", "dark"];
 
 export const useAppTheme = () => {
-  const { theme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme, theme } = useTheme();
 
-  const isDarkMode = theme === Theme.DARK;
+  const themeMode: AppTheme = themeOrder.includes(theme as AppTheme)
+    ? (theme as AppTheme)
+    : "system";
+  const isDarkMode = resolvedTheme === "dark";
 
-  const toggleTheme = () => {
-    setTheme(isDarkMode ? Theme.LIGHT : Theme.DARK);
+  const setThemeMode = (nextTheme: AppTheme) => {
+    setTheme(nextTheme);
   };
 
-  return { isDarkMode, toggleTheme, setTheme };
+  const cycleTheme = () => {
+    const currentIndex = themeOrder.indexOf(themeMode);
+    setTheme(themeOrder[(currentIndex + 1) % themeOrder.length]);
+  };
+
+  return { cycleTheme, isDarkMode, setThemeMode, themeMode };
 };
