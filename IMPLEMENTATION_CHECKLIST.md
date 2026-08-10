@@ -83,8 +83,7 @@
 - [x] 部署 Cloudflare Worker 并绑定 `words.guoyingwei.top`
 - [x] 禁用默认 `workers.dev` 入口，实测返回 404
 - [x] 在线验证词书列表、雅思词表、单词详情、设置弹窗和学习日历，控制台无错误
-- [x] 配置 Cloudflare Access：仅允许 `guoyingwei6@outlook.com`，未登录访问实测跳转到 Access 登录页
-- [ ] 将 Access 应用级 Session Duration 从当前 `24 hours` 改为 `1 month`
+- [x] 配置 Cloudflare Access：仅允许 `guoyingwei6@outlook.com`，应用与策略 Session Duration 均为 `1 month`，未登录访问实测跳转到 Access 登录页
 
 ## 分工
 
