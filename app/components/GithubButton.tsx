@@ -5,7 +5,11 @@ export const GithubButton = () => {
   const { isDarkMode } = useAppTheme();
 
   return (
-    <a href="https://github.com/SteveSuv/remix-words-funny" target="_blank">
+    <a
+      href="https://github.com/guoyingwei6/remix-words-funny/tree/serverless"
+      target="_blank"
+      rel="noreferrer"
+    >
       <Button variant="flat" color="default" className="w-full">
         <Image
           alt="github"

@@ -63,10 +63,10 @@ export function Layout({ children }: { children: ReactNode }) {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="description" content="study English words so funny" />
         <meta name="keywords" content="english,words,study" />
-        <meta name="author" content="https://github.com/SteveSuv" />
+        <meta name="author" content="https://github.com/guoyingwei6" />
         <meta
           name="repository"
-          content="https://github.com/SteveSuv/remix-words-funny"
+          content="https://github.com/guoyingwei6/remix-words-funny/tree/serverless"
         />
         <Meta />
         <Links />
