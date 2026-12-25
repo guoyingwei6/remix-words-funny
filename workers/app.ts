@@ -1,4 +1,5 @@
 import { createRequestHandler } from "react-router";
+import { handleAtlasMediaRequest } from "../app/.server/atlasMedia";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -16,6 +17,9 @@ const requestHandler = createRequestHandler(
 
 export default {
   fetch(request, env, ctx) {
+    if (new URL(request.url).pathname.startsWith("/atlas/")) {
+      return handleAtlasMediaRequest(request, env, ctx);
+    }
     return requestHandler(request, {
       cloudflare: { env, ctx },
     });

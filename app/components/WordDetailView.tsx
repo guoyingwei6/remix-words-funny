@@ -1,0 +1,629 @@
+import { useSetAtom } from "jotai";
+import { Check, Volume2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { href, Link } from "react-router";
+import {
+  playCustomAudioUrl,
+  subscribeAudio,
+  type AudioState,
+} from "~/common/audio";
+import {
+  formatMemoryRowBadge,
+  previewFsrsIntervals,
+} from "~/common/fsrs";
+import {
+  isSearchOpenAtom,
+  isWordDrawerOpenAtom,
+  lightboxImageAtom,
+  searchWordAtom,
+} from "~/common/store";
+import type { FsrsGrade, IWordBundle } from "~/common/types";
+import {
+  useWordDoneMutation,
+  useWordReviewMutation,
+} from "~/hooks/useWordDoneMutation";
+import { AudioControls } from "./AudioControls";
+import { LinkWord } from "./LinkWord";
+
+export function WordDetailView({
+  bundle,
+  isLoading,
+  isError = false,
+  nowMs,
+  onRetry,
+  onReview,
+  onToggleDone,
+  onCloseDrawer,
+}: {
+  bundle: IWordBundle | null | undefined;
+  isLoading: boolean;
+  isError?: boolean;
+  nowMs?: number;
+  onRetry?: () => void;
+  onReview?: (grade: FsrsGrade) => void;
+  onToggleDone?: () => void;
+  onCloseDrawer?: () => void;
+}) {
+  const setSearchWord = useSetAtom(searchWordAtom);
+  const setIsSearchOpen = useSetAtom(isSearchOpenAtom);
+  const setIsWordDrawerOpen = useSetAtom(isWordDrawerOpenAtom);
+  const setLightboxImage = useSetAtom(lightboxImageAtom);
+  const wordDoneMutation = useWordDoneMutation();
+  const wordReviewMutation = useWordReviewMutation();
+
+  const [audioState, setAudioState] = useState<AudioState>({
+    word: null,
+    accent: null,
+    activeUrl: null,
+    playing: false,
+  });
+
+  useEffect(() => subscribeAudio(setAudioState), []);
+
+  const extraSentences = useMemo(() => {
+    if (!bundle) return [];
+    const seen = new Set(
+      (bundle.atlas?.examples ?? []).map((ex) => ex.en.trim().toLowerCase()),
+    );
+    return bundle.sentences.filter(
+      (s) => !seen.has(s.content.trim().toLowerCase()),
+    );
+  }, [bundle]);
+
+  const closeButton = onCloseDrawer ? (
+    <button
+      type="button"
+      className="wf-icon-btn"
+      aria-label="关闭单词详情"
+      onClick={onCloseDrawer}
+    >
+      <X size={18} strokeWidth={1.7} aria-hidden="true" />
+    </button>
+  ) : null;
+
+  if (isLoading && !bundle) {
+    return (
+      <div className="space-y-4 p-6">
+        <div className="flex items-start justify-between gap-4">
+          <div
+            className="h-9 w-44 rounded-md"
+            style={{ backgroundColor: "var(--surface-subtle)" }}
+          />
+          {closeButton}
+        </div>
+        <div
+          className="h-8 w-64 rounded-md"
+          style={{ backgroundColor: "var(--surface-subtle)" }}
+        />
+        <div
+          className="h-24 w-full rounded-lg"
+          style={{ backgroundColor: "var(--surface-subtle)" }}
+        />
+      </div>
+    );
+  }
+
+  if (isError && !bundle) {
+    return (
+      <div className="relative flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+        {closeButton ? (
+          <div className="absolute top-4 right-4">{closeButton}</div>
+        ) : null}
+        <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+          单词详情加载失败
+        </p>
+        {onRetry ? (
+          <button type="button" className="wf-btn" onClick={onRetry}>
+            重试
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (!bundle) {
+    return (
+      <div
+        className="relative flex h-full items-center justify-center p-8 text-[15px]"
+        style={{ color: "var(--muted)" }}
+      >
+        {closeButton ? (
+          <div className="absolute top-4 right-4">{closeButton}</div>
+        ) : null}
+        选择左侧单词查看释义、发音与例句
+      </div>
+    );
+  }
+
+  const {
+    word,
+    translations,
+    phrases,
+    synonyms,
+    cognates,
+    atlas,
+    memory,
+    isDone,
+  } = bundle;
+
+  const preview = previewFsrsIntervals(memory, nowMs);
+  const reviewBadge =
+    memory.status === "review"
+      ? formatMemoryRowBadge(memory.status, memory.dueAt, nowMs)
+      : "";
+  const isDueNow = reviewBadge === "待复习";
+
+  const metaParts: string[] = [];
+  if (atlas?.cefr) metaParts.push(`CEFR ${atlas.cefr}`);
+  if (atlas?.topicZh) metaParts.push(atlas.topicZh);
+
+  const atlasExamples = atlas?.examples ?? [];
+  const hasAnySentences = atlasExamples.length > 0 || extraSentences.length > 0;
+  const hasNoteBlock = Boolean(atlas?.tip || word.remember);
+
+  const handleReview = (grade: FsrsGrade) => {
+    if (onReview) {
+      onReview(grade);
+      return;
+    }
+    wordReviewMutation.mutate({
+      word: word.word,
+      wordSlug: word.slug,
+      grade,
+    });
+  };
+
+  const handleToggleDone = () => {
+    if (onToggleDone) {
+      onToggleDone();
+      return;
+    }
+    wordDoneMutation.mutate({ wordSlug: word.slug, done: !isDone });
+  };
+
+  return (
+    <div>
+      {/* Sticky fixed 4-column FSRS action bar to keep mouse targets stable across words */}
+      <div
+        className="sticky top-0 z-10 border-b"
+        style={{
+          backgroundColor: onCloseDrawer ? "var(--surface)" : "var(--bg)",
+          borderColor: "var(--border)",
+        }}
+      >
+        <div className="mx-auto flex max-w-[68ch] items-center gap-2 px-5 py-3 min-[960px]:px-7">
+          <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 min-[560px]:grid-cols-4">
+            <button
+              type="button"
+              className="wf-btn wf-grade-again wf-tabular h-9 w-full min-w-0 justify-between px-2.5"
+              aria-label={`忘了，${preview.again}后复习（快捷键 A 或 1）`}
+              onClick={() => handleReview("again")}
+            >
+              <span className="truncate">{`忘了 · ${preview.again}`}</span>
+              <kbd
+                className="shrink-0 text-[13px] font-normal opacity-75"
+                style={{ fontFamily: "var(--font-sans)" }}
+                aria-hidden="true"
+              >
+                A
+              </kbd>
+            </button>
+            <button
+              type="button"
+              className="wf-btn wf-grade-hard wf-tabular h-9 w-full min-w-0 justify-between px-2.5"
+              aria-label={`模糊，${preview.hard}后复习（快捷键 S 或 2）`}
+              onClick={() => handleReview("hard")}
+            >
+              <span className="truncate">{`模糊 · ${preview.hard}`}</span>
+              <kbd
+                className="shrink-0 text-[13px] font-normal opacity-75"
+                style={{ fontFamily: "var(--font-sans)" }}
+                aria-hidden="true"
+              >
+                S
+              </kbd>
+            </button>
+            <button
+              type="button"
+              className="wf-btn wf-grade-good wf-tabular h-9 w-full min-w-0 justify-between px-2.5"
+              aria-label={
+                isDone
+                  ? "记得，保持已掌握（快捷键 D 或 3）"
+                  : `记得，${preview.good}后复习（快捷键 D 或 3）`
+              }
+              onClick={() => handleReview("good")}
+            >
+              <span className="truncate">
+                {`记得 · ${isDone ? "保持" : preview.good}`}
+              </span>
+              <kbd
+                className="shrink-0 text-[13px] font-normal opacity-75"
+                style={{ fontFamily: "var(--font-sans)" }}
+                aria-hidden="true"
+              >
+                D
+              </kbd>
+            </button>
+            <button
+              type="button"
+              className={`wf-btn h-9 w-full min-w-0 justify-between px-2.5 ${isDone ? "wf-btn-primary" : ""}`}
+              aria-pressed={isDone}
+              aria-label={
+                isDone
+                  ? "取消已掌握并重置为未学（快捷键 F 或 4）"
+                  : "直接标记为已掌握（快捷键 F 或 4）"
+              }
+              onClick={handleToggleDone}
+            >
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <Check
+                  size={14}
+                  strokeWidth={2}
+                  className="shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{isDone ? "已掌握" : "直接掌握"}</span>
+              </span>
+              <kbd
+                className="shrink-0 text-[13px] font-normal opacity-75"
+                style={{ fontFamily: "var(--font-sans)" }}
+                aria-hidden="true"
+              >
+                F
+              </kbd>
+            </button>
+          </div>
+          {closeButton}
+        </div>
+      </div>
+
+      <article className="mx-auto max-w-[68ch] space-y-6 p-5 min-[960px]:p-7">
+        <header className="space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-3">
+              <div>
+                <h2
+                  className="wf-serif break-words text-[30px] leading-tight font-bold tracking-[-0.02em] min-[960px]:text-[34px]"
+                  style={{ color: "var(--fg)" }}
+                >
+                  {word.word}
+                </h2>
+                <p
+                  className="mt-1 text-[13px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {metaParts.length > 0 ? `${metaParts.join(" · ")} · ` : null}
+                  <Link
+                    to={href("/:bookSlug/words", { bookSlug: word.bookSlug })}
+                    onClick={() => {
+                      setSearchWord("");
+                      setIsSearchOpen(false);
+                      setIsWordDrawerOpen(false);
+                    }}
+                    className="hover:underline"
+                  >
+                    {word.bookName}
+                  </Link>
+                  {reviewBadge ? (
+                    <>
+                      {" · "}
+                      <span
+                        className="wf-tabular"
+                        style={{
+                          color: isDueNow ? "var(--accent)" : "var(--muted)",
+                        }}
+                      >
+                        {reviewBadge}
+                      </span>
+                    </>
+                  ) : null}
+                </p>
+              </div>
+
+              <AudioControls
+                word={word.word}
+                ukPronounce={word.ukPronounce}
+                usPronounce={word.usPronounce}
+              />
+            </div>
+
+            {atlas?.illustrationUrl ? (
+              <button
+                type="button"
+                className="wf-atlas-thumb h-[112px] w-[112px] shrink-0 min-[640px]:h-[128px] min-[640px]:w-[128px] min-[960px]:h-[144px] min-[960px]:w-[144px]"
+                aria-label={`放大查看 ${word.word} 插画`}
+                onClick={() =>
+                  setLightboxImage({
+                    url: atlas.illustrationUrl!,
+                    word: word.word,
+                  })
+                }
+              >
+                <img
+                  src={atlas.illustrationUrl}
+                  alt={`${word.word} 记忆插画`}
+                  className="block h-full w-full object-cover"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </button>
+            ) : null}
+          </div>
+
+          {hasNoteBlock ? (
+          <div
+            className="space-y-2 rounded-lg px-3.5 py-2.5 text-[15px] leading-relaxed"
+            style={{
+              backgroundColor: "var(--surface-subtle)",
+              color: "var(--fg)",
+            }}
+          >
+            {atlas?.tip ? (
+              <p className="m-0">
+                <span
+                  className="mr-2 text-[13px] font-medium"
+                  style={{ color: "var(--muted)" }}
+                >
+                  用法辨析
+                </span>
+                {atlas.tip}
+              </p>
+            ) : null}
+            {word.remember ? (
+              <p className="m-0">
+                <span
+                  className="mr-2 text-[13px] font-medium"
+                  style={{ color: "var(--muted)" }}
+                >
+                  助记
+                </span>
+                {word.remember}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </header>
+
+      {translations.length > 0 ? (
+        <section
+          className="border-t pt-5"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <h3
+            className="mb-3 text-[15px] font-semibold"
+            style={{ color: "var(--fg)" }}
+          >
+            释义
+          </h3>
+          <dl className="space-y-3">
+            {translations.map((t) => (
+              <div
+                key={t.id}
+                className="grid grid-cols-[52px_minmax(0,1fr)] items-baseline gap-2"
+              >
+                <dt
+                  className="text-[13px] italic"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {t.pos ? `${t.pos}.` : ""}
+                </dt>
+                <dd className="min-w-0 space-y-1">
+                  <div className="text-[15px]" style={{ color: "var(--fg)" }}>
+                    {t.transCn}
+                  </div>
+                  {t.transEn ? (
+                    <div
+                      className="text-[13px] leading-relaxed"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      <LinkWord text={t.transEn} />
+                    </div>
+                  ) : null}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
+
+      {phrases.length > 0 ? (
+        <section
+          className="border-t pt-5"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <h3
+            className="mb-3 text-[15px] font-semibold"
+            style={{ color: "var(--fg)" }}
+          >
+            常用短语
+          </h3>
+          <ul className="space-y-2.5">
+            {phrases.map((p) => (
+              <li
+                key={p.id}
+                className="grid grid-cols-1 gap-0.5 text-[15px] sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:gap-3"
+              >
+                <span className="font-medium" style={{ color: "var(--fg)" }}>
+                  <LinkWord text={p.content} />
+                </span>
+                <span style={{ color: "var(--muted)" }}>{p.transCn}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {hasAnySentences ? (
+        <section
+          className="border-t pt-5"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <h3
+            className="mb-3 text-[15px] font-semibold"
+            style={{ color: "var(--fg)" }}
+          >
+            双语例句
+          </h3>
+          <ul className="space-y-3.5">
+            {atlasExamples.map((ex, idx) => {
+              const isPlaying =
+                Boolean(ex.audioUrl) &&
+                audioState.playing &&
+                audioState.activeUrl === ex.audioUrl;
+              const kindLabel =
+                ex.kind === "ielts" ? "雅思学术" : "日常语境";
+
+              return (
+                <li
+                  key={`atlas-${ex.kind}-${idx}`}
+                  className={`wf-sentence-item space-y-1 ${isPlaying ? "wf-sentence-active px-2.5 py-2" : ""}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-[13px] font-medium"
+                      style={{
+                        color: isPlaying ? "var(--accent)" : "var(--muted)",
+                      }}
+                    >
+                      {kindLabel}
+                    </span>
+                    {ex.audioUrl ? (
+                      <button
+                        type="button"
+                        className={`wf-sentence-audio-btn ${isPlaying ? "wf-sentence-audio-btn-active" : ""}`}
+                        aria-pressed={isPlaying}
+                        aria-label={
+                          isPlaying
+                            ? `暂停${kindLabel}例句朗读`
+                            : `朗读${kindLabel}例句`
+                        }
+                        onClick={() => playCustomAudioUrl(ex.audioUrl!)}
+                      >
+                        <Volume2
+                          size={14}
+                          strokeWidth={1.7}
+                          aria-hidden="true"
+                        />
+                        <span>{isPlaying ? "暂停" : "朗读"}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                  <p
+                    className="text-[15px] leading-relaxed"
+                    style={{ color: "var(--fg)" }}
+                  >
+                    <LinkWord text={ex.en} />
+                  </p>
+                  <p
+                    className="text-[13px] leading-relaxed"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    {ex.zh}
+                  </p>
+                </li>
+              );
+            })}
+
+            {extraSentences.map((s) => (
+              <li key={s.id} className="space-y-1">
+                <p
+                  className="text-[15px] leading-relaxed"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <LinkWord text={s.content} />
+                </p>
+                <p
+                  className="text-[13px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {s.transCn}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {synonyms.length > 0 ? (
+        <section
+          className="border-t pt-5"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <h3
+            className="mb-3 text-[15px] font-semibold"
+            style={{ color: "var(--fg)" }}
+          >
+            同义词
+          </h3>
+          <ul className="space-y-2">
+            {synonyms.map((s) => (
+              <li
+                key={s.id}
+                className="grid grid-cols-[52px_minmax(0,1fr)] items-baseline gap-2 text-[15px]"
+              >
+                <span
+                  className="text-[13px] italic"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {s.pos ? `${s.pos}.` : ""}
+                </span>
+                <span className="min-w-0">
+                  <LinkWord text={s.content} className="font-medium" />
+                  {s.transCn ? (
+                    <span
+                      className="ml-2 text-[13px]"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      {s.transCn}
+                    </span>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {cognates.length > 0 ? (
+        <section
+          className="border-t pt-5"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <h3
+            className="mb-3 text-[15px] font-semibold"
+            style={{ color: "var(--fg)" }}
+          >
+            同根词
+          </h3>
+          <ul className="space-y-2">
+            {cognates.map((c) => (
+              <li
+                key={c.id}
+                className="grid grid-cols-[52px_minmax(0,1fr)] items-baseline gap-2 text-[15px]"
+              >
+                <span
+                  className="text-[13px] italic"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {c.pos ? `${c.pos}.` : ""}
+                </span>
+                <span className="min-w-0">
+                  <LinkWord text={c.content} className="font-medium" />
+                  {c.transCn ? (
+                    <span
+                      className="ml-2 text-[13px]"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      {c.transCn}
+                    </span>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      </article>
+    </div>
+  );
+}

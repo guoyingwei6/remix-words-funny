@@ -1,20 +1,29 @@
-import { addToast } from "@heroui/react";
 import { QueryClient } from "@tanstack/react-query";
-import { TRPCError } from "@trpc/server";
 
-export const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      refetchOnMount: false,
-      refetchOnReconnect: false,
-      refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 5, // 5min
-    },
-    mutations: {
-      onError(error) {
-        addToast({ title: (error as TRPCError).message, color: "danger" });
+export function makeQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        refetchOnMount: false,
+        refetchOnReconnect: false,
+        refetchOnWindowFocus: false,
+        staleTime: 1000 * 60 * 5,
       },
     },
-  },
-});
+  });
+}
+
+let browserQueryClient: QueryClient | undefined;
+
+export function getQueryClient(): QueryClient {
+  if (typeof window === "undefined") {
+    return makeQueryClient();
+  }
+  if (!browserQueryClient) {
+    browserQueryClient = makeQueryClient();
+  }
+  return browserQueryClient;
+}
+
+export const queryClient = makeQueryClient();

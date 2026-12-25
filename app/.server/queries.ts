@@ -1,0 +1,1297 @@
+import { TRPCError } from "@trpc/server";
+import { PAGE_SIZE } from "~/common/constants";
+import { EMPTY_WORD_MEMORY, scheduleFsrsReview } from "~/common/fsrs";
+import type {
+  DueScope,
+  FsrsGrade,
+  IBookCatalogItem,
+  IBooksWithProgress,
+  ISearchScope,
+  ISearchWordsPage,
+  IStudyDay,
+  IStudyStats,
+  IWordAtlasExample,
+  IWordAtlasInfo,
+  IWordBundle,
+  IWordMemorySnapshot,
+  IWordPosTextItem,
+  IWordRow,
+  IWordStaticBundle,
+  IWordTextItem,
+  IWordTranslation,
+  IWordsPage,
+  ListTabType,
+  MemoryStatus,
+} from "~/common/types";
+
+const BOOKS_CACHE_KEY = "https://wordsfunny.internal/cache/books-catalog-v1";
+const BOOKS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const WORD_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+const WORD_LRU_LIMIT = 256;
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+const DAY_MS = 86_400_000;
+const CJK_RE = /[\u4e00-\u9fff]/;
+const GLOBAL_CONTAINS_CURSOR_BASE = 1_000_000;
+
+const TOPIC_ZH_MAP: Record<string, string> = {
+  education: "教育",
+  work: "职场",
+  technology: "科技",
+  science: "科学",
+  environment: "环境",
+  health: "健康",
+  society: "社会",
+  government: "政府",
+  economy: "经济",
+  media: "媒体",
+  arts: "艺术",
+  travel: "旅行",
+  city: "城市",
+  nature: "自然",
+  daily: "日常",
+  emotion: "情感",
+  thinking: "思维",
+  sport: "运动",
+  history: "历史",
+};
+
+let cachedBooksCatalog: IBookCatalogItem[] | null = null;
+let cachedBooksCatalogAt = 0;
+
+const wordStaticLru = new Map<string, IWordStaticBundle>();
+
+function getDefaultCache(): Cache | null {
+  if (typeof caches !== "undefined" && "default" in caches) {
+    return (caches as unknown as { default: Cache }).default;
+  }
+  return null;
+}
+
+function lruGet(key: string): IWordStaticBundle | undefined {
+  const hit = wordStaticLru.get(key);
+  if (!hit) return undefined;
+  wordStaticLru.delete(key);
+  wordStaticLru.set(key, hit);
+  return hit;
+}
+
+function lruSet(key: string, val: IWordStaticBundle): void {
+  if (wordStaticLru.has(key)) {
+    wordStaticLru.delete(key);
+  } else if (wordStaticLru.size >= WORD_LRU_LIMIT) {
+    const oldestKey = wordStaticLru.keys().next().value;
+    if (oldestKey !== undefined) wordStaticLru.delete(oldestKey);
+  }
+  wordStaticLru.set(key, val);
+}
+
+function escapeLike(input: string): string {
+  return input.replace(/[\\%_]/g, "\\$&");
+}
+
+function shanghaiDateKey(tsMs: number): string {
+  return new Date(tsMs + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function normalizeWordLower(word: string): string {
+  return word.trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+function normalizeMemoryStatus(raw: unknown): MemoryStatus {
+  if (raw === "review" || raw === "mastered") return raw;
+  return "new";
+}
+
+function normalizeMemorySnapshot(
+  raw: Record<string, unknown> | null | undefined,
+): IWordMemorySnapshot {
+  if (!raw) return EMPTY_WORD_MEMORY;
+  return {
+    status: normalizeMemoryStatus(raw.status),
+    dueAt: raw.dueAt != null ? Number(raw.dueAt) : null,
+    stability: Number(raw.stability ?? 0),
+    difficulty: Number(raw.difficulty ?? 5),
+    reps: Number(raw.reps ?? 0),
+    lapses: Number(raw.lapses ?? 0),
+    fsrsState: Number(raw.fsrsState ?? 0),
+    lastReviewAt: raw.lastReviewAt != null ? Number(raw.lastReviewAt) : null,
+  };
+}
+
+function normalizeWordAtlas(
+  raw: Record<string, unknown> | null | undefined,
+): IWordAtlasInfo | null {
+  if (!raw) return null;
+  const atlasId = String(raw.atlasId ?? "").trim();
+  if (!atlasId) return null;
+  const topic = String(raw.topic ?? "").trim();
+  const topicZh = TOPIC_ZH_MAP[topic.toLowerCase()] ?? topic;
+  const ex1En = String(raw.ex1En ?? "").trim();
+  const ex1Zh = String(raw.ex1Zh ?? "").trim();
+  const ex2En = String(raw.ex2En ?? "").trim();
+  const ex2Zh = String(raw.ex2Zh ?? "").trim();
+
+  const examples: IWordAtlasExample[] = [];
+  if (ex1En) {
+    examples.push({
+      en: ex1En,
+      zh: ex1Zh,
+      kind: "daily",
+      audioUrl:
+        Number(raw.ex1Pack ?? -1) >= 0 ? `/atlas/audio/ex/${atlasId}.mp3` : null,
+    });
+  }
+  if (ex2En) {
+    examples.push({
+      en: ex2En,
+      zh: ex2Zh,
+      kind: "ielts",
+      audioUrl:
+        Number(raw.ex2Pack ?? -1) >= 0
+          ? `/atlas/audio/ex2/${atlasId}.mp3`
+          : null,
+    });
+  }
+
+  return {
+    atlasId,
+    cefr: String(raw.cefr ?? "").trim(),
+    topic,
+    topicZh,
+    tip: String(raw.tip ?? "").trim(),
+    illustrationUrl:
+      Number(raw.imgPack ?? -1) >= 0 ? `/atlas/img/${atlasId}.webp` : null,
+    examples,
+  };
+}
+
+function normalizeWordRow(raw: Record<string, unknown>): IWordRow {
+  const memoryStatus = normalizeMemoryStatus(raw.memoryStatus);
+  return {
+    id: Number(raw.id),
+    bookSlug: String(raw.bookSlug ?? ""),
+    bookName: raw.bookName != null ? String(raw.bookName) : undefined,
+    slug: String(raw.slug ?? ""),
+    word: String(raw.word ?? ""),
+    usPronounce: String(raw.usPronounce ?? ""),
+    ukPronounce: String(raw.ukPronounce ?? ""),
+    remember: String(raw.remember ?? ""),
+    isDone: memoryStatus === "mastered",
+    memoryStatus,
+    dueAt: raw.dueAt != null ? Number(raw.dueAt) : null,
+    transPreview: String(raw.transPreview ?? ""),
+  };
+}
+
+export async function getBooksCatalog(
+  db: D1Database,
+  ctx?: ExecutionContext,
+): Promise<IBookCatalogItem[]> {
+  const now = Date.now();
+  if (cachedBooksCatalog && now - cachedBooksCatalogAt < BOOKS_CACHE_TTL_MS) {
+    return cachedBooksCatalog;
+  }
+
+  const edgeCache = getDefaultCache();
+  if (edgeCache) {
+    try {
+      const hit = await edgeCache.match(BOOKS_CACHE_KEY);
+      if (hit) {
+        const data = (await hit.json()) as IBookCatalogItem[];
+        if (Array.isArray(data) && data.length > 0) {
+          cachedBooksCatalog = data;
+          cachedBooksCatalogAt = now;
+          return data;
+        }
+      }
+    } catch {
+      // Cache read miss; fall through to D1
+    }
+  }
+
+  const res = await db
+    .prepare(
+      `SELECT b.id, b.slug, b.cover, b.name, COUNT(w.id) AS wordsCount
+       FROM "Book" b
+       LEFT JOIN "Word" w ON w.bookSlug = b.slug
+       GROUP BY b.id
+       ORDER BY b.id ASC`,
+    )
+    .all<Record<string, unknown>>();
+
+  const catalog: IBookCatalogItem[] = (res.results ?? []).map((r) => ({
+    id: Number(r.id),
+    slug: String(r.slug ?? ""),
+    cover: String(r.cover ?? ""),
+    name: String(r.name ?? ""),
+    wordsCount: Number(r.wordsCount ?? 0),
+  }));
+
+  if (catalog.length > 0) {
+    cachedBooksCatalog = catalog;
+    cachedBooksCatalogAt = now;
+    if (edgeCache) {
+      const response = new Response(JSON.stringify(catalog), {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+      if (ctx) {
+        ctx.waitUntil(edgeCache.put(BOOKS_CACHE_KEY, response));
+      } else {
+        void edgeCache.put(BOOKS_CACHE_KEY, response).catch(() => {});
+      }
+    }
+  }
+
+  return catalog;
+}
+
+export async function getBooksWithProgress(
+  db: D1Database,
+  ctx?: ExecutionContext,
+): Promise<IBooksWithProgress> {
+  const nowMs = Date.now();
+  const [catalog, batchRes] = await Promise.all([
+    getBooksCatalog(db, ctx),
+    db.batch([
+      db.prepare(`SELECT bookSlug FROM "StarBook" ORDER BY updatedAt DESC`),
+      // CROSS JOIN forces SQLite to scan WordMemory first and probe Word_word_idx
+      db
+        .prepare(
+          `SELECT w.bookSlug AS bookSlug,
+                  SUM(CASE WHEN wm.status = 'mastered' THEN 1 ELSE 0 END) AS doneCount,
+                  SUM(CASE WHEN wm.status = 'review' AND wm.dueAt <= ?1 THEN 1 ELSE 0 END) AS dueCount,
+                  SUM(CASE WHEN wm.status = 'review' THEN 1 ELSE 0 END) AS reviewCount
+           FROM "WordMemory" wm
+           CROSS JOIN "Word" w ON w.word = wm.wordLower COLLATE NOCASE
+           GROUP BY w.bookSlug`,
+        )
+        .bind(nowMs),
+      db
+        .prepare(
+          `SELECT status,
+                  COUNT(*) AS cnt,
+                  SUM(CASE WHEN status = 'review' AND dueAt <= ?1 THEN 1 ELSE 0 END) AS dueCnt
+           FROM "WordMemory"
+           GROUP BY status`,
+        )
+        .bind(nowMs),
+    ]),
+  ]);
+
+  const starRows = (batchRes[0].results ?? []) as Array<{ bookSlug: string }>;
+  const starBooks = starRows.map((r) => String(r.bookSlug));
+
+  const countRows = (batchRes[1].results ?? []) as Array<{
+    bookSlug: string;
+    doneCount: number;
+    dueCount: number;
+    reviewCount: number;
+  }>;
+  const countsMap = new Map<
+    string,
+    { doneCount: number; dueCount: number; reviewCount: number }
+  >();
+  for (const r of countRows) {
+    countsMap.set(String(r.bookSlug), {
+      doneCount: Number(r.doneCount ?? 0),
+      dueCount: Number(r.dueCount ?? 0),
+      reviewCount: Number(r.reviewCount ?? 0),
+    });
+  }
+
+  let totalDone = 0;
+  let totalDue = 0;
+  let totalReview = 0;
+  const totalRows = (batchRes[2].results ?? []) as Array<{
+    status: string;
+    cnt: number;
+    dueCnt: number;
+  }>;
+  for (const r of totalRows) {
+    if (r.status === "mastered") {
+      totalDone = Number(r.cnt ?? 0);
+    } else if (r.status === "review") {
+      totalReview = Number(r.cnt ?? 0);
+      totalDue = Number(r.dueCnt ?? 0);
+    }
+  }
+
+  return {
+    allBooks: catalog.map((b) => {
+      const counts = countsMap.get(b.slug);
+      return {
+        ...b,
+        doneCount: counts?.doneCount ?? 0,
+        dueCount: counts?.dueCount ?? 0,
+        reviewCount: counts?.reviewCount ?? 0,
+      };
+    }),
+    starBooks,
+    totalDone,
+    totalDue,
+    totalReview,
+  };
+}
+
+export async function getFirstStarredBookSlug(
+  db: D1Database,
+): Promise<string | null> {
+  const row = await db
+    .prepare(`SELECT bookSlug FROM "StarBook" ORDER BY updatedAt DESC LIMIT 1`)
+    .first<{ bookSlug: string }>();
+  return row ? String(row.bookSlug) : null;
+}
+
+const TRANS_PREVIEW_SQL = `(
+  SELECT GROUP_CONCAT(
+    CASE WHEN t.pos != '' THEN t.pos || '. ' || t.transCn ELSE t.transCn END,
+    ' · '
+  )
+  FROM "Translation" t
+  WHERE t.wordSlug = w.slug
+) AS transPreview`;
+
+export async function getWordsPage(
+  db: D1Database,
+  params: {
+    bookSlug: string;
+    tab: ListTabType;
+    dueScope?: DueScope;
+    afterId?: number;
+    dueBeforeMs?: number;
+  },
+): Promise<IWordsPage> {
+  const afterId = Math.max(0, Math.floor(params.afterId ?? 0));
+  const limit = PAGE_SIZE + 1;
+  const dueScope = params.dueScope ?? "book";
+  const nowMs = params.dueBeforeMs ?? Date.now();
+
+  let res: D1Result<Record<string, unknown>>;
+  if (params.tab === "DUE" && dueScope === "all") {
+    res = await db
+      .prepare(
+        `WITH due_rep AS (
+           SELECT wm.wordLower,
+                  wm.status AS memoryStatus,
+                  wm.dueAt AS dueAt,
+                  COALESCE(MIN(CASE WHEN w.bookSlug = ?2 THEN w.id END), MIN(w.id)) AS repId
+           FROM "WordMemory" wm
+           INNER JOIN "Word" w ON w.word = wm.wordLower COLLATE NOCASE
+           WHERE wm.status = 'review' AND wm.dueAt <= ?1
+           GROUP BY wm.wordLower
+         )
+         SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                d.memoryStatus, d.dueAt, ${TRANS_PREVIEW_SQL}
+         FROM due_rep d
+         INNER JOIN "Word" w ON w.id = d.repId
+         INNER JOIN "Book" b ON b.slug = w.bookSlug
+         WHERE d.repId > ?3
+         ORDER BY d.repId ASC
+         LIMIT ?4`,
+      )
+      .bind(nowMs, params.bookSlug, afterId, limit)
+      .all<Record<string, unknown>>();
+  } else if (params.tab === "DUE") {
+    res = await db
+      .prepare(
+        `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                wm.status AS memoryStatus, wm.dueAt AS dueAt, ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         INNER JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.bookSlug = ?1 AND wm.status = 'review' AND wm.dueAt <= ?2 AND w.id > ?3
+         ORDER BY w.id ASC
+         LIMIT ?4`,
+      )
+      .bind(params.bookSlug, nowMs, afterId, limit)
+      .all<Record<string, unknown>>();
+  } else if (params.tab === "DONE") {
+    res = await db
+      .prepare(
+        `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                wm.status AS memoryStatus, wm.dueAt AS dueAt, ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         INNER JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.bookSlug = ?1 AND wm.status = 'mastered' AND w.id > ?2
+         ORDER BY w.id ASC
+         LIMIT ?3`,
+      )
+      .bind(params.bookSlug, afterId, limit)
+      .all<Record<string, unknown>>();
+  } else if (params.tab === "UNDONE") {
+    res = await db
+      .prepare(
+        `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                'new' AS memoryStatus, NULL AS dueAt, ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.bookSlug = ?1 AND wm.wordLower IS NULL AND w.id > ?2
+         ORDER BY w.id ASC
+         LIMIT ?3`,
+      )
+      .bind(params.bookSlug, afterId, limit)
+      .all<Record<string, unknown>>();
+  } else {
+    res = await db
+      .prepare(
+        `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.bookSlug = ?1 AND w.id > ?2
+         ORDER BY w.id ASC
+         LIMIT ?3`,
+      )
+      .bind(params.bookSlug, afterId, limit)
+      .all<Record<string, unknown>>();
+  }
+
+  const rows = (res.results ?? []).map(normalizeWordRow);
+  const hasMore = rows.length > PAGE_SIZE;
+  const items = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+  const nextCursor =
+    hasMore && items.length > 0 ? items[items.length - 1].id : null;
+
+  return { items, nextCursor };
+}
+
+function buildWordCacheKey(wordSlug: string): string {
+  return `https://wordsfunny.internal/cache/word-bundle-v2/${encodeURIComponent(wordSlug)}`;
+}
+
+export async function getWordBundle(
+  db: D1Database,
+  wordSlug: string,
+  ctx?: ExecutionContext,
+): Promise<IWordBundle | null> {
+  const slug = wordSlug.trim();
+  if (!slug) return null;
+
+  let staticBundle = lruGet(slug);
+  if (!staticBundle) {
+    const edgeCache = getDefaultCache();
+    if (edgeCache) {
+      try {
+        const hit = await edgeCache.match(buildWordCacheKey(slug));
+        if (hit) {
+          const parsed = (await hit.json()) as IWordStaticBundle;
+          if (parsed && parsed.word?.slug) {
+            staticBundle = parsed;
+            lruSet(slug, parsed);
+          }
+        }
+      } catch {
+        // Ignore cache read error and fall back to D1
+      }
+    }
+  }
+
+  if (staticBundle) {
+    const memoryRow = await db
+      .prepare(
+        `SELECT status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt
+         FROM "WordMemory"
+         WHERE wordLower = ?1 COLLATE NOCASE
+         LIMIT 1`,
+      )
+      .bind(normalizeWordLower(staticBundle.word.word))
+      .first<Record<string, unknown>>();
+    const memory = normalizeMemorySnapshot(memoryRow);
+    return { ...staticBundle, isDone: memory.status === "mastered", memory };
+  }
+
+  const batch = await db.batch([
+    db
+      .prepare(
+        `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word,
+                w.usPronounce, w.ukPronounce, w.remember
+         FROM "Word" w
+         INNER JOIN "Book" b ON b.slug = w.bookSlug
+         WHERE w.slug = ?1
+         LIMIT 1`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT id, pos, transCn, transEn
+         FROM "Translation" WHERE wordSlug = ?1 ORDER BY id ASC`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT id, content, transCn
+         FROM "Phrase" WHERE wordSlug = ?1 ORDER BY id ASC`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT id, content, transCn
+         FROM "Sentence" WHERE wordSlug = ?1 ORDER BY id ASC`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT id, pos, content, transCn
+         FROM "Synonym" WHERE wordSlug = ?1 ORDER BY id ASC`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT id, pos, content, transCn
+         FROM "Cognate" WHERE wordSlug = ?1 ORDER BY id ASC`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT wa.atlasId, wa.cefr, wa.topic, wa.tip,
+                wa.ex1En, wa.ex1Zh, wa.ex2En, wa.ex2Zh,
+                wa.imgPack, wa.ex1Pack, wa.ex2Pack
+         FROM "Word" w
+         INNER JOIN "WordAtlas" wa ON wa.wordLower = LOWER(TRIM(w.word))
+         WHERE w.slug = ?1
+         LIMIT 1`,
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT wm.status, wm.dueAt, wm.stability, wm.difficulty,
+                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt
+         FROM "Word" w
+         INNER JOIN "WordMemory" wm ON wm.wordLower = LOWER(TRIM(w.word))
+         WHERE w.slug = ?1
+         LIMIT 1`,
+      )
+      .bind(slug),
+  ]);
+
+  const wordRaw = (batch[0].results?.[0] ?? null) as Record<
+    string,
+    unknown
+  > | null;
+  if (!wordRaw) return null;
+
+  const built: IWordStaticBundle = {
+    word: {
+      id: Number(wordRaw.id),
+      bookSlug: String(wordRaw.bookSlug ?? ""),
+      bookName: String(wordRaw.bookName ?? ""),
+      slug: String(wordRaw.slug ?? ""),
+      word: String(wordRaw.word ?? ""),
+      usPronounce: String(wordRaw.usPronounce ?? ""),
+      ukPronounce: String(wordRaw.ukPronounce ?? ""),
+      remember: String(wordRaw.remember ?? ""),
+    },
+    translations: ((batch[1].results ?? []) as Array<Record<string, unknown>>).map(
+      (r): IWordTranslation => ({
+        id: Number(r.id),
+        pos: String(r.pos ?? ""),
+        transCn: String(r.transCn ?? ""),
+        transEn: String(r.transEn ?? ""),
+      }),
+    ),
+    phrases: ((batch[2].results ?? []) as Array<Record<string, unknown>>).map(
+      (r): IWordTextItem => ({
+        id: Number(r.id),
+        content: String(r.content ?? ""),
+        transCn: String(r.transCn ?? ""),
+      }),
+    ),
+    sentences: ((batch[3].results ?? []) as Array<Record<string, unknown>>).map(
+      (r): IWordTextItem => ({
+        id: Number(r.id),
+        content: String(r.content ?? ""),
+        transCn: String(r.transCn ?? ""),
+      }),
+    ),
+    synonyms: ((batch[4].results ?? []) as Array<Record<string, unknown>>).map(
+      (r): IWordPosTextItem => ({
+        id: Number(r.id),
+        pos: String(r.pos ?? ""),
+        content: String(r.content ?? ""),
+        transCn: String(r.transCn ?? ""),
+      }),
+    ),
+    cognates: ((batch[5].results ?? []) as Array<Record<string, unknown>>).map(
+      (r): IWordPosTextItem => ({
+        id: Number(r.id),
+        pos: String(r.pos ?? ""),
+        content: String(r.content ?? ""),
+        transCn: String(r.transCn ?? ""),
+      }),
+    ),
+    atlas: normalizeWordAtlas(
+      (batch[6].results?.[0] ?? null) as Record<string, unknown> | null,
+    ),
+  };
+
+  lruSet(slug, built);
+  const edgeCache = getDefaultCache();
+  if (edgeCache) {
+    const response = new Response(JSON.stringify(built), {
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": `public, max-age=${WORD_CACHE_TTL_SECONDS}`,
+      },
+    });
+    if (ctx) {
+      ctx.waitUntil(edgeCache.put(buildWordCacheKey(slug), response));
+    } else {
+      void edgeCache.put(buildWordCacheKey(slug), response).catch(() => {});
+    }
+  }
+
+  const memory = normalizeMemorySnapshot(
+    (batch[7].results?.[0] ?? null) as Record<string, unknown> | null,
+  );
+  return { ...built, isDone: memory.status === "mastered", memory };
+}
+
+export async function searchWords(
+  db: D1Database,
+  params: {
+    keyword: string;
+    bookSlug?: string;
+    scope: ISearchScope;
+    cursor?: number;
+  },
+): Promise<ISearchWordsPage> {
+  const raw = params.keyword.trim().slice(0, 40);
+  if (!raw) return { items: [], nextCursor: null, mode: "empty" };
+
+  const cursor = Math.max(0, Math.floor(params.cursor ?? 0));
+  const offset = cursor * PAGE_SIZE;
+  const limit = PAGE_SIZE + 1;
+  const bookSlug = (params.bookSlug ?? "").trim();
+  const escaped = escapeLike(raw);
+  const lower = raw.toLowerCase();
+  const escapedLower = escapeLike(lower);
+
+  if (CJK_RE.test(raw)) {
+    const containsPattern = `%${escaped}%`;
+    const isBookScoped = params.scope === "book" && Boolean(bookSlug);
+    const sql = isBookScoped
+      ? `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         INNER JOIN "Book" b ON b.slug = w.bookSlug
+         INNER JOIN "Translation" t ON t.wordSlug = w.slug
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.bookSlug = ?1 AND t.transCn LIKE ?2 ESCAPE '\\'
+         GROUP BY w.id
+         ORDER BY w.word COLLATE NOCASE ASC, w.id ASC
+         LIMIT ?3 OFFSET ?4`
+      : `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                ${TRANS_PREVIEW_SQL}
+         FROM "Translation" t
+         INNER JOIN "Word" w ON w.slug = t.wordSlug
+         INNER JOIN "Book" b ON b.slug = w.bookSlug
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE t.transCn LIKE ?1 ESCAPE '\\'
+         GROUP BY w.id
+         ORDER BY (w.bookSlug = ?2) DESC, w.word COLLATE NOCASE ASC, w.id ASC
+         LIMIT ?3 OFFSET ?4`;
+
+    const res = isBookScoped
+      ? await db
+          .prepare(sql)
+          .bind(bookSlug, containsPattern, limit, offset)
+          .all<Record<string, unknown>>()
+      : await db
+          .prepare(sql)
+          .bind(containsPattern, bookSlug, limit, offset)
+          .all<Record<string, unknown>>();
+
+    const rows = (res.results ?? []).map(normalizeWordRow);
+    const hasMore = rows.length > PAGE_SIZE;
+    return {
+      items: hasMore ? rows.slice(0, PAGE_SIZE) : rows,
+      nextCursor: hasMore ? cursor + 1 : null,
+      mode: "zh",
+    };
+  }
+
+  // English search
+  if (params.scope === "book" && bookSlug) {
+    const containsPattern = `%${escapedLower}%`;
+    const prefixPattern = `${escapedLower}%`;
+    const res = await db
+      .prepare(
+        `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         INNER JOIN "Book" b ON b.slug = w.bookSlug
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.bookSlug = ?1 AND w.word LIKE ?2 ESCAPE '\\'
+         ORDER BY (LOWER(w.word) = ?3) DESC,
+                  (LOWER(w.word) LIKE ?4 ESCAPE '\\') DESC,
+                  w.word COLLATE NOCASE ASC,
+                  w.id ASC
+         LIMIT ?5 OFFSET ?6`,
+      )
+      .bind(bookSlug, containsPattern, lower, prefixPattern, limit, offset)
+      .all<Record<string, unknown>>();
+
+    const rows = (res.results ?? []).map(normalizeWordRow);
+    const hasMore = rows.length > PAGE_SIZE;
+    return {
+      items: hasMore ? rows.slice(0, PAGE_SIZE) : rows,
+      nextCursor: hasMore ? cursor + 1 : null,
+      mode: "contains",
+    };
+  }
+
+  // Global English search: prefix first, full paginated contains fallback when sparse
+  const containsPattern = `%${escapedLower}%`;
+  const prefixPattern = `${escapedLower}%`;
+  const runGlobalContains = async (
+    containsOffset: number,
+    baseCursor: number,
+  ): Promise<ISearchWordsPage> => {
+    const containsRes = await db
+      .prepare(
+        `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                ${TRANS_PREVIEW_SQL}
+         FROM "Word" w
+         INNER JOIN "Book" b ON b.slug = w.bookSlug
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+         WHERE w.word LIKE ?1 ESCAPE '\\'
+         ORDER BY (LOWER(w.word) = ?2) DESC,
+                  (w.word LIKE ?3 ESCAPE '\\') DESC,
+                  (w.bookSlug = ?4) DESC,
+                  w.word COLLATE NOCASE ASC,
+                  w.id ASC
+         LIMIT ?5 OFFSET ?6`,
+      )
+      .bind(
+        containsPattern,
+        lower,
+        prefixPattern,
+        bookSlug,
+        limit,
+        containsOffset,
+      )
+      .all<Record<string, unknown>>();
+
+    const rows = (containsRes.results ?? []).map(normalizeWordRow);
+    const hasMore = rows.length > PAGE_SIZE;
+    return {
+      items: hasMore ? rows.slice(0, PAGE_SIZE) : rows,
+      nextCursor: hasMore ? baseCursor + 1 : null,
+      mode: "contains",
+    };
+  };
+
+  if (cursor >= GLOBAL_CONTAINS_CURSOR_BASE) {
+    return runGlobalContains(
+      (cursor - GLOBAL_CONTAINS_CURSOR_BASE) * PAGE_SIZE,
+      cursor,
+    );
+  }
+
+  // Global English search phase 1: index-friendly prefix scan on Word_word_idx (COLLATE NOCASE)
+  const prefixRes = await db
+    .prepare(
+      `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+              COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+              ${TRANS_PREVIEW_SQL}
+       FROM "Word" w
+       INNER JOIN "Book" b ON b.slug = w.bookSlug
+       LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+       WHERE w.word LIKE ?1 ESCAPE '\\'
+       ORDER BY (LOWER(w.word) = ?2) DESC,
+                (w.bookSlug = ?3) DESC,
+                w.word COLLATE NOCASE ASC,
+                w.id ASC
+       LIMIT ?4 OFFSET ?5`,
+    )
+    .bind(prefixPattern, lower, bookSlug, limit, offset)
+    .all<Record<string, unknown>>();
+
+  const prefixRows = (prefixRes.results ?? []).map(normalizeWordRow);
+  const prefixHasMore = prefixRows.length > PAGE_SIZE;
+  const items = prefixHasMore ? prefixRows.slice(0, PAGE_SIZE) : prefixRows;
+
+  // Phase 2 fallback: only on first page when prefix matches are sparse and keyword >= 3 chars
+  if (cursor === 0 && items.length < 15 && lower.length >= 3) {
+    return runGlobalContains(0, GLOBAL_CONTAINS_CURSOR_BASE);
+  }
+
+  return {
+    items,
+    nextCursor: prefixHasMore ? cursor + 1 : null,
+    mode: "prefix",
+  };
+}
+
+export async function getStudyStats(db: D1Database): Promise<IStudyStats> {
+  const nowMs = Date.now();
+  const todayKey = shanghaiDateKey(nowMs);
+  // Start of UTC+8 day 185 days ago
+  const todayStartUtcMs =
+    Math.floor((nowMs + SHANGHAI_OFFSET_MS) / DAY_MS) * DAY_MS -
+    SHANGHAI_OFFSET_MS;
+  const cutoffDateKey = shanghaiDateKey(todayStartUtcMs - 185 * DAY_MS);
+
+  const batch = await db.batch([
+    db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END) AS totalDone,
+           SUM(CASE WHEN status = 'review' AND dueAt <= ?1 THEN 1 ELSE 0 END) AS dueNow,
+           SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END) AS activeReview
+         FROM "WordMemory"`,
+      )
+      .bind(nowMs),
+    db
+      .prepare(
+        `SELECT studyDate AS date, COUNT(*) AS count
+         FROM "StudyLog"
+         WHERE studyDate >= ?1
+         GROUP BY studyDate
+         ORDER BY studyDate ASC`,
+      )
+      .bind(cutoffDateKey),
+    db
+      .prepare(`SELECT COUNT(*) AS count FROM "StudyLog" WHERE studyDate = ?1`)
+      .bind(todayKey),
+    db.prepare(
+      `SELECT DISTINCT studyDate FROM "StudyLog" ORDER BY studyDate DESC`,
+    ),
+  ]);
+
+  const totals = (batch[0].results?.[0] ?? undefined) as
+    | { totalDone?: number; dueNow?: number; activeReview?: number }
+    | undefined;
+  const totalDone = Number(totals?.totalDone ?? 0);
+  const dueNow = Number(totals?.dueNow ?? 0);
+  const activeReview = Number(totals?.activeReview ?? 0);
+
+  const days: IStudyDay[] = (
+    (batch[1].results ?? []) as Array<{ date: string; count: number }>
+  ).map((r) => ({
+    date: String(r.date),
+    count: Number(r.count ?? 0),
+  }));
+
+  const todayDone = Number(
+    ((batch[2].results?.[0] ?? undefined) as { count?: number } | undefined)
+      ?.count ?? 0,
+  );
+  const studyDates = (
+    (batch[3].results ?? []) as Array<{ studyDate: string }>
+  ).map((r) => String(r.studyDate));
+
+  let streakDays = 0;
+  // If user hasn't reviewed a word yet today, keep counting consecutive days ending yesterday
+  let expectedMs = todayDone > 0 ? todayStartUtcMs : todayStartUtcMs - DAY_MS;
+  for (const dateKey of studyDates) {
+    const expectedKey = shanghaiDateKey(expectedMs);
+    if (dateKey > expectedKey) continue;
+    if (dateKey === expectedKey) {
+      streakDays += 1;
+      expectedMs -= DAY_MS;
+    } else {
+      break;
+    }
+  }
+
+  return { totalDone, dueNow, activeReview, todayDone, streakDays, days };
+}
+
+export async function reviewWordState(
+  db: D1Database,
+  params: { word: string; wordSlug?: string; grade: FsrsGrade },
+): Promise<{
+  wordLower: string;
+  memory: IWordMemorySnapshot;
+  graduated: boolean;
+  intervalLabel: string;
+}> {
+  let authoritativeWord: string;
+  if (params.wordSlug) {
+    const wordRow = await db
+      .prepare(`SELECT word FROM "Word" WHERE slug = ?1 LIMIT 1`)
+      .bind(params.wordSlug)
+      .first<{ word: string }>();
+    if (!wordRow) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
+    }
+    authoritativeWord = wordRow.word;
+  } else {
+    const candidateLower = normalizeWordLower(params.word);
+    if (!candidateLower) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: "单词不能为空" });
+    }
+    const wordRow = await db
+      .prepare(`SELECT word FROM "Word" WHERE word = ?1 COLLATE NOCASE LIMIT 1`)
+      .bind(candidateLower)
+      .first<{ word: string }>();
+    if (!wordRow) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
+    }
+    authoritativeWord = wordRow.word;
+  }
+
+  const wordLower = normalizeWordLower(authoritativeWord);
+  if (!wordLower) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "单词不能为空" });
+  }
+
+  const prevRow = await db
+    .prepare(
+      `SELECT status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt, updatedAt
+       FROM "WordMemory"
+       WHERE wordLower = ?1 COLLATE NOCASE
+       LIMIT 1`,
+    )
+    .bind(wordLower)
+    .first<Record<string, unknown>>();
+  const prev = prevRow ? normalizeMemorySnapshot(prevRow) : null;
+  const prevUpdatedAt = prevRow ? Number(prevRow.updatedAt ?? 0) : null;
+  const prevReps = prevRow ? Number(prevRow.reps ?? 0) : null;
+
+  const rawNowMs = Date.now();
+  const nowMs =
+    prevUpdatedAt !== null && rawNowMs <= prevUpdatedAt
+      ? prevUpdatedAt + 1
+      : rawNowMs;
+  const { memory, graduated, intervalLabel } = scheduleFsrsReview(
+    prev,
+    params.grade,
+    nowMs,
+  );
+  const elapsedDays =
+    prev?.lastReviewAt != null
+      ? Math.max(0, Math.floor((nowMs - prev.lastReviewAt) / DAY_MS))
+      : 0;
+  const dueAt = memory.dueAt ?? nowMs;
+  const scheduledDays = Math.max(0, Math.round((dueAt - nowMs) / DAY_MS));
+
+  const memoryStmt = prevRow
+    ? db
+        .prepare(
+          `UPDATE "WordMemory"
+           SET status = ?2,
+               dueAt = ?3,
+               stability = ?4,
+               difficulty = ?5,
+               elapsedDays = ?6,
+               scheduledDays = ?7,
+               reps = ?8,
+               lapses = ?9,
+               fsrsState = ?10,
+               lastReviewAt = ?11,
+               updatedAt = ?11
+           WHERE wordLower = ?1 COLLATE NOCASE
+             AND updatedAt = ?12
+             AND reps = ?13`,
+        )
+        .bind(
+          wordLower,
+          memory.status,
+          dueAt,
+          memory.stability,
+          memory.difficulty,
+          elapsedDays,
+          scheduledDays,
+          memory.reps,
+          memory.lapses,
+          memory.fsrsState,
+          nowMs,
+          prevUpdatedAt,
+          prevReps,
+        )
+    : db
+        .prepare(
+          `INSERT INTO "WordMemory" (
+             wordLower, status, dueAt, stability, difficulty,
+             elapsedDays, scheduledDays, reps, lapses, fsrsState,
+             lastReviewAt, createdAt, updatedAt
+           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?11)
+           ON CONFLICT(wordLower) DO NOTHING`,
+        )
+        .bind(
+          wordLower,
+          memory.status,
+          dueAt,
+          memory.stability,
+          memory.difficulty,
+          elapsedDays,
+          scheduledDays,
+          memory.reps,
+          memory.lapses,
+          memory.fsrsState,
+          nowMs,
+        );
+
+  const doneWordStmt = graduated
+    ? db
+        .prepare(
+          `INSERT INTO "DoneWord" (wordSlug, createdAt, updatedAt)
+           SELECT slug, ?2, ?2 FROM "Word"
+           WHERE word = ?1 COLLATE NOCASE
+             AND EXISTS (
+               SELECT 1 FROM "WordMemory"
+               WHERE wordLower = ?1 COLLATE NOCASE
+                 AND updatedAt = ?2
+                 AND reps = ?3
+                 AND status = 'mastered'
+             )
+           ON CONFLICT(wordSlug) DO UPDATE SET updatedAt = excluded.updatedAt`,
+        )
+        .bind(wordLower, nowMs, memory.reps)
+    : db
+        .prepare(
+          `DELETE FROM "DoneWord"
+           WHERE wordSlug IN (SELECT slug FROM "Word" WHERE word = ?1 COLLATE NOCASE)
+             AND EXISTS (
+               SELECT 1 FROM "WordMemory"
+               WHERE wordLower = ?1 COLLATE NOCASE
+                 AND updatedAt = ?2
+                 AND reps = ?3
+                 AND status != 'mastered'
+             )`,
+        )
+        .bind(wordLower, nowMs, memory.reps);
+
+  const studyDate = shanghaiDateKey(nowMs);
+  const studyLogStmt = db
+    .prepare(
+      `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, firstAt, lastAt)
+       SELECT ?2, ?1, 1, 1, ?3, ?3
+       WHERE changes() = 1
+       ON CONFLICT(studyDate, wordLower) DO UPDATE SET
+         actionCount = actionCount + 1,
+         reviewCount = reviewCount + 1,
+         lastAt = excluded.lastAt`,
+    )
+    .bind(wordLower, studyDate, nowMs);
+
+  const batchRes = await db.batch([memoryStmt, studyLogStmt, doneWordStmt]);
+  if ((batchRes[0].meta?.changes ?? 0) === 0) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: "学习记录刚被更新，请重试",
+    });
+  }
+
+  return { wordLower, memory, graduated, intervalLabel };
+}
+
+export async function setWordDoneState(
+  db: D1Database,
+  wordSlug: string,
+  done: boolean,
+): Promise<{
+  wordSlug: string;
+  wordLower: string;
+  done: boolean;
+  memory: IWordMemorySnapshot;
+}> {
+  const wordRow = await db
+    .prepare(`SELECT word FROM "Word" WHERE slug = ?1 LIMIT 1`)
+    .bind(wordSlug)
+    .first<{ word: string }>();
+  if (!wordRow) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
+  }
+
+  const wordLower = normalizeWordLower(wordRow.word);
+  const now = Date.now();
+  const studyDate = shanghaiDateKey(now);
+  if (done) {
+    const dueAt = now + 30 * DAY_MS;
+    const batchRes = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO "WordMemory" (
+             wordLower, status, dueAt, stability, difficulty,
+             elapsedDays, scheduledDays, reps, lapses, fsrsState,
+             lastReviewAt, createdAt, updatedAt
+           ) VALUES (?1, 'mastered', ?2, 30, 5, 0, 30, 1, 0, 2, ?3, ?3, ?3)
+           ON CONFLICT(wordLower) DO UPDATE SET
+             status = 'mastered',
+             dueAt = excluded.dueAt,
+             stability = 30,
+             difficulty = 5,
+             elapsedDays = 0,
+             scheduledDays = 30,
+             reps = MAX(1, "WordMemory".reps),
+             fsrsState = 2,
+             lastReviewAt = MAX(excluded.lastReviewAt, "WordMemory".updatedAt + 1),
+             updatedAt = MAX(excluded.updatedAt, "WordMemory".updatedAt + 1)
+           WHERE "WordMemory".status != 'mastered'
+           RETURNING status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt`,
+        )
+        .bind(wordLower, dueAt, now),
+      db
+        .prepare(
+          `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, firstAt, lastAt)
+           SELECT ?1, ?2, 1, 0, ?3, ?3
+           WHERE changes() = 1
+           ON CONFLICT(studyDate, wordLower) DO UPDATE SET
+             actionCount = actionCount + 1,
+             lastAt = excluded.lastAt`,
+        )
+        .bind(studyDate, wordLower, now),
+      db
+        .prepare(
+          `INSERT INTO "DoneWord" (wordSlug, createdAt, updatedAt)
+           SELECT slug, ?2, ?2 FROM "Word" WHERE word = ?1 COLLATE NOCASE
+           ON CONFLICT(wordSlug) DO NOTHING`,
+        )
+        .bind(wordLower, now),
+    ]);
+    let memoryRow = (batchRes[0].results?.[0] ?? null) as Record<
+      string,
+      unknown
+    > | null;
+    if (!memoryRow && (batchRes[0].meta?.changes ?? 0) === 0) {
+      memoryRow = await db
+        .prepare(
+          `SELECT status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt
+           FROM "WordMemory"
+           WHERE wordLower = ?1 COLLATE NOCASE
+           LIMIT 1`,
+        )
+        .bind(wordLower)
+        .first<Record<string, unknown>>();
+    }
+    const memory = normalizeMemorySnapshot(memoryRow);
+    return { wordSlug, wordLower, done: true, memory };
+  }
+
+  const batchRes = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM "WordMemory" WHERE wordLower = ?1 COLLATE NOCASE AND status = 'mastered'`,
+      )
+      .bind(wordLower),
+    db
+      .prepare(
+        `DELETE FROM "StudyLog"
+         WHERE studyDate = ?1
+           AND wordLower = ?2 COLLATE NOCASE
+           AND reviewCount = 0
+           AND actionCount <= 1
+           AND changes() = 1`,
+      )
+      .bind(studyDate, wordLower),
+    db
+      .prepare(
+        `DELETE FROM "DoneWord"
+         WHERE wordSlug IN (SELECT slug FROM "Word" WHERE word = ?1 COLLATE NOCASE)
+           AND NOT EXISTS (
+             SELECT 1 FROM "WordMemory"
+             WHERE wordLower = ?1 COLLATE NOCASE
+               AND status = 'mastered'
+           )`,
+      )
+      .bind(wordLower),
+  ]);
+  if ((batchRes[0].meta?.changes ?? 0) === 0) {
+    const currentRow = await db
+      .prepare(
+        `SELECT status FROM "WordMemory" WHERE wordLower = ?1 COLLATE NOCASE LIMIT 1`,
+      )
+      .bind(wordLower)
+      .first<{ status: string }>();
+    if (currentRow && currentRow.status !== "mastered") {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "学习记录刚被更新，请重试",
+      });
+    }
+  }
+  return { wordSlug, wordLower, done: false, memory: EMPTY_WORD_MEMORY };
+}
+
+export async function setBookStarState(
+  db: D1Database,
+  bookSlug: string,
+  starred: boolean,
+): Promise<{ bookSlug: string; starred: boolean }> {
+  const now = Date.now();
+  if (starred) {
+    await db
+      .prepare(
+        `INSERT INTO "StarBook" (bookSlug, createdAt, updatedAt)
+         VALUES (?1, ?2, ?2)
+         ON CONFLICT(bookSlug) DO UPDATE SET updatedAt = excluded.updatedAt`,
+      )
+      .bind(bookSlug, now)
+      .run();
+  } else {
+    await db
+      .prepare(`DELETE FROM "StarBook" WHERE bookSlug = ?1`)
+      .bind(bookSlug)
+      .run();
+  }
+  return { bookSlug, starred };
+}
+
+export async function setStarBooksBatch(
+  db: D1Database,
+  bookSlugs: string[],
+): Promise<{ starBooks: string[] }> {
+  if (bookSlugs.length === 0) {
+    await db.prepare(`DELETE FROM "StarBook"`).run();
+    return { starBooks: [] };
+  }
+
+  const uniqueSlugs: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of bookSlugs) {
+    const slug = raw.trim();
+    if (!slug) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "包含空的词书标识",
+      });
+    }
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+    uniqueSlugs.push(slug);
+  }
+
+  const placeholders = uniqueSlugs.map((_, idx) => `?${idx + 1}`).join(", ");
+  const existingRes = await db
+    .prepare(`SELECT slug FROM "Book" WHERE slug IN (${placeholders})`)
+    .bind(...uniqueSlugs)
+    .all<{ slug: string }>();
+  const existingSet = new Set(
+    (existingRes.results ?? []).map((r) => String(r.slug)),
+  );
+  const unknownSlugs = uniqueSlugs.filter((slug) => !existingSet.has(slug));
+  if (unknownSlugs.length > 0) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `存在未知词书：${unknownSlugs.slice(0, 5).join("、")}`,
+    });
+  }
+
+  const now = Date.now();
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(`DELETE FROM "StarBook" WHERE bookSlug NOT IN (${placeholders})`)
+      .bind(...uniqueSlugs),
+    ...uniqueSlugs.map((slug, idx) =>
+      db
+        .prepare(
+          `INSERT INTO "StarBook" (bookSlug, createdAt, updatedAt)
+           VALUES (?1, ?2, ?2)
+           ON CONFLICT(bookSlug) DO UPDATE SET updatedAt = excluded.updatedAt`,
+        )
+        .bind(slug, now + (uniqueSlugs.length - idx)),
+    ),
+  ];
+
+  await db.batch(statements);
+  return { starBooks: uniqueSlugs };
+}

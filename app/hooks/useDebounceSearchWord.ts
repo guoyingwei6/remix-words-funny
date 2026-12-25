@@ -1,10 +1,20 @@
 import { useAtomValue } from "jotai";
-import { useDebounceValue } from "usehooks-ts";
+import { useEffect, useState } from "react";
 import { searchWordAtom } from "~/common/store";
 
 export const useDebounceSearchWord = () => {
-  const _searchWord = useAtomValue(searchWordAtom);
-  const [debounceSearchWord] = useDebounceValue(_searchWord, 300);
-  const searchWord = debounceSearchWord.trim().toLowerCase();
-  return { searchWord };
+  const raw = useAtomValue(searchWordAtom);
+  const [debounced, setDebounced] = useState(raw);
+
+  useEffect(() => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setDebounced("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebounced(trimmed), 200);
+    return () => window.clearTimeout(timer);
+  }, [raw]);
+
+  return { searchWord: debounced };
 };

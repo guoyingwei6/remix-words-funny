@@ -1,75 +1,55 @@
-import merriweatherStyle from "@fontsource/merriweather/latin-400?url";
-import {
-  Card,
-  CardBody,
-  CardHeader,
-  Code,
-  Divider,
-  HeroUIProvider,
-} from "@heroui/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { ThemeProvider as NextThemesProvider } from "next-themes";
-import { ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   isRouteErrorResponse,
   Links,
-  LinksFunction,
-  Meta,
   Outlet,
   Scripts,
   ScrollRestoration,
+  type LinksFunction,
 } from "react-router";
-import { getDb } from "~/.server/db";
-import { appRouter } from "~/.server/router";
-import { queryClient } from "~/common/queryClient";
-import { AppLayout } from "~/components/AppLayout";
-import { GlobalComponents } from "~/components/GlobalComponents";
+import { getBooksWithProgress } from "~/.server/queries";
+import { ProgressContext } from "~/common/progressContext";
+import { getQueryClient } from "~/common/queryClient";
+import type { IBookItem, IBooksWithProgress } from "~/common/types";
 import globalStyle from "~/styles/global.css?url";
 import type { Route } from "./+types/root";
 
-export const links: LinksFunction = () => {
-  return [
-    {
-      rel: "stylesheet",
-      href: globalStyle,
-    },
-    {
-      rel: "stylesheet",
-      href: merriweatherStyle,
-    },
-  ];
+export const links: LinksFunction = () => [
+  { rel: "stylesheet", href: globalStyle },
+  {
+    rel: "preload",
+    href: "/fonts/merriweather-latin-700-normal.woff2",
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  },
+  {
+    rel: "preload",
+    href: "/fonts/schibsted-grotesk-latin.woff2",
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  },
+];
+
+export const loader = async ({ context }: Route.LoaderArgs) => {
+  return getBooksWithProgress(context.cloudflare.env.DB, context.cloudflare.ctx);
 };
 
-export const loader = async (args: Route.LoaderArgs) => {
-  const caller = appRouter.createCaller({
-    db: getDb(args.context.cloudflare.env.DB),
-  });
-  const [{ allBooks }, { starBooks }] = await Promise.all([
-    caller.loader.getAllBooks(),
-    caller.loader.getStarBooks(),
-  ]);
-  return { allBooks, starBooks };
-};
+const THEME_INIT_SCRIPT = `(function(){try{var p=localStorage.getItem("wf_theme")||"system";var d=p==="dark"||(p==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d);document.documentElement.dataset.themePref=p;}catch(e){}})();`;
 
 export function Layout({ children }: { children: ReactNode }) {
   return (
-    <html
-      lang="en"
-      className="bg-background text-foreground"
-      suppressHydrationWarning
-    >
+    <html lang="zh-CN" suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="description" content="study English words so funny" />
-        <meta name="keywords" content="english,words,study" />
-        <meta name="author" content="https://github.com/guoyingwei6" />
-        <meta
-          name="repository"
-          content="https://github.com/guoyingwei6/remix-words-funny/tree/serverless"
-        />
-        <Meta />
+        <meta name="description" content="个人英语词汇学习与高效背词工作台。" />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
+        <link rel="alternate icon" href="/favicon.ico" />
         <Links />
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <title>WordsFunny</title>
       </head>
       <body>
@@ -81,53 +61,104 @@ export function Layout({ children }: { children: ReactNode }) {
   );
 }
 
-export default function App({
-  loaderData: { allBooks, starBooks },
-}: Route.ComponentProps) {
+export default function App({ loaderData }: Route.ComponentProps) {
+  const [queryClient] = useState(() => getQueryClient());
+  const [allBooks, setAllBooks] = useState<IBookItem[]>(loaderData.allBooks);
+  const [starBooks, setStarBooks] = useState<string[]>(loaderData.starBooks);
+  const [totalDone, setTotalDone] = useState<number>(loaderData.totalDone);
+  const [totalDue, setTotalDue] = useState<number>(loaderData.totalDue);
+  const [totalReview, setTotalReview] = useState<number>(loaderData.totalReview);
+
+  useEffect(() => {
+    setAllBooks(loaderData.allBooks);
+    setStarBooks(loaderData.starBooks);
+    setTotalDone(loaderData.totalDone);
+    setTotalDue(loaderData.totalDue);
+    setTotalReview(loaderData.totalReview);
+  }, [loaderData]);
+
+  const syncProgressFromServer = useCallback((data: IBooksWithProgress) => {
+    setAllBooks(data.allBooks);
+    setStarBooks(data.starBooks);
+    setTotalDone(data.totalDone);
+    setTotalDue(data.totalDue);
+    setTotalReview(data.totalReview);
+  }, []);
+
+  const adjustBookDone = useCallback((bookSlug: string, delta: number) => {
+    if (!delta) return;
+    setAllBooks((prev) =>
+      prev.map((b) =>
+        b.slug === bookSlug
+          ? { ...b, doneCount: Math.max(0, Math.min(b.wordsCount, b.doneCount + delta)) }
+          : b,
+      ),
+    );
+    setTotalDone((prev) => Math.max(0, prev + delta));
+  }, []);
+
+  const toggleStarBookLocal = useCallback((bookSlug: string, starred: boolean) => {
+    setStarBooks((prev) => {
+      const rest = prev.filter((s) => s !== bookSlug);
+      return starred ? [bookSlug, ...rest] : rest;
+    });
+  }, []);
+
+  const setStarBooksLocal = useCallback((bookSlugs: string[]) => {
+    setStarBooks(bookSlugs);
+  }, []);
+
   return (
-    <NextThemesProvider attribute="class" defaultTheme="system" enableSystem>
-      <HeroUIProvider>
-        <QueryClientProvider client={queryClient}>
-          <AppLayout allBooks={allBooks} starBooks={starBooks}>
-            <Outlet />
-          </AppLayout>
-          <GlobalComponents />
-        </QueryClientProvider>
-      </HeroUIProvider>
-    </NextThemesProvider>
+    <QueryClientProvider client={queryClient}>
+      <ProgressContext.Provider
+        value={{
+          allBooks,
+          starBooks,
+          totalDone,
+          totalDue,
+          totalReview,
+          adjustBookDone,
+          toggleStarBookLocal,
+          setStarBooksLocal,
+          syncProgressFromServer,
+        }}
+      >
+        <Outlet />
+      </ProgressContext.Provider>
+    </QueryClientProvider>
   );
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  let message = "服务器出错了";
-  let details = "很抱歉，服务器遇到问题，暂时无法处理您的请求。请稍后再试。";
-  let stack: string | undefined;
-
+  let message = "页面加载出错";
+  let details = "服务暂时无法响应，请稍后刷新重试。";
   if (isRouteErrorResponse(error)) {
-    message = error.status === 404 ? "页面不存在" : "出错了";
+    message = error.status === 404 ? "页面不存在" : `出错了 (${error.status})`;
     details =
       error.status === 404
-        ? "您访问的页面不存在，可能是链接已过期或地址有误。请检查网址，或返回首页继续浏览。"
+        ? "未找到对应词书或页面，请返回首页继续学习。"
         : error.statusText || details;
-  } else if (import.meta.env.DEV && error && error instanceof Error) {
+  } else if (import.meta.env.DEV && error instanceof Error) {
     details = error.message;
-    stack = error.stack;
   }
 
   return (
-    <main className="flex h-screen w-screen flex-col items-center justify-center gap-8">
-      <Card className="w-[90%] xl:w-1/2">
-        <CardHeader>{message}</CardHeader>
-        <Divider />
-        <CardBody className="flex flex-col gap-4">
-          <div>{details}</div>
-          {!!stack && (
-            <Code color="danger" className="w-full overflow-x-auto p-4">
-              <pre>{stack}</pre>
-            </Code>
-          )}
-        </CardBody>
-      </Card>
+    <main
+      className="flex h-screen w-screen items-center justify-center p-6"
+      style={{ backgroundColor: "var(--bg)", color: "var(--fg)" }}
+    >
+      <div
+        className="w-full max-w-md rounded-xl border p-6"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+      >
+        <h1 className="text-lg font-semibold">{message}</h1>
+        <p className="mt-2 text-sm" style={{ color: "var(--muted)" }}>
+          {details}
+        </p>
+        <a href="/" className="wf-btn wf-btn-primary mt-5">
+          返回词书
+        </a>
+      </div>
     </main>
   );
 }

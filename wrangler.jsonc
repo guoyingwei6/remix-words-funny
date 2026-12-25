@@ -4,7 +4,7 @@
   "main": "./workers/app.ts",
   "compatibility_date": "2025-11-25",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "traces": { "enabled": true } },
   "upload_source_maps": true,
   "routes": [{ "pattern": "words.guoyingwei.top", "custom_domain": true }],
   "d1_databases": [
@@ -13,6 +13,12 @@
       "database_name": "wordsfunny",
       "database_id": "1f324012-09dc-4a5c-b3c3-2bcc278f3afd",
       "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ATLAS_BUCKET",
+      "bucket_name": "wordsfunny-atlas"
     }
   ]
 }

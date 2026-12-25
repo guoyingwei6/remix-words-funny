@@ -22,21 +22,18 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules")) {
-            // split large chunk
-            const names = [
-              "react-router",
-              "react-dom",
-              "react-hook-form",
-              "react",
-              "chance",
-              "zod",
-              "tailwind-merge",
-            ];
-            for (const name of names) {
-              if (id.includes(name)) return `vendor-${name}`;
-            }
-            return null;
+          if (!id.includes("node_modules")) return;
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
+            return "vendor-react";
+          }
+          if (id.includes("node_modules/react-router")) {
+            return "vendor-router";
+          }
+          if (
+            id.includes("node_modules/@tanstack/react-query") ||
+            id.includes("node_modules/@trpc/")
+          ) {
+            return "vendor-query";
           }
         },
       },

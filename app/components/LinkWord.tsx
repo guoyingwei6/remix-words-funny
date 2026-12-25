@@ -1,37 +1,57 @@
 import { useSetAtom } from "jotai";
 import {
-  isSearchBarOpenAtom,
-  isWordDetailPanelDrawerOpenAtom,
+  isSearchOpenAtom,
+  isWordDrawerOpenAtom,
+  searchScopeAtom,
   searchWordAtom,
 } from "~/common/store";
 
-export const LinkWord = ({ word }: { word: string }) => {
+export function LinkWord({
+  text,
+  className = "",
+}: {
+  text: string;
+  className?: string;
+}) {
   const setSearchWord = useSetAtom(searchWordAtom);
-  const setIsWordDetailPanelDrawerOpen = useSetAtom(
-    isWordDetailPanelDrawerOpenAtom,
-  );
-  const setIsSearchBarOpenAtom = useSetAtom(isSearchBarOpenAtom);
+  const setSearchScope = useSetAtom(searchScopeAtom);
+  const setIsSearchOpen = useSetAtom(isSearchOpenAtom);
+  const setIsWordDrawerOpen = useSetAtom(isWordDrawerOpenAtom);
+
+  const tokens = text.split(/(\s+)/);
 
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {word.split(" ").map((item, index) => (
-        <div
-          className="text-primary cursor-pointer hover:underline"
-          key={index}
-          onClick={() => {
-            setSearchWord(
-              item
-                .trim()
-                .toLowerCase()
-                .match(/[a-z]+/i)?.[0] || "",
-            );
-            setIsWordDetailPanelDrawerOpen(false);
-            setIsSearchBarOpenAtom(true);
-          }}
-        >
-          {item}
-        </div>
-      ))}
-    </div>
+    <span className={className}>
+      {tokens.map((tok, idx) => {
+        if (!tok || /^\s+$/.test(tok)) return <span key={idx}>{tok}</span>;
+        const match = tok.match(/[A-Za-z][A-Za-z'-]*/);
+        if (!match) return <span key={idx}>{tok}</span>;
+        return (
+          <span
+            key={idx}
+            role="button"
+            tabIndex={0}
+            className="wf-link-word"
+            onClick={() => {
+              setSearchWord(match[0].toLowerCase());
+              setSearchScope("all");
+              setIsSearchOpen(true);
+              setIsWordDrawerOpen(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setSearchWord(match[0].toLowerCase());
+                setSearchScope("all");
+                setIsSearchOpen(true);
+                setIsWordDrawerOpen(false);
+              }
+            }}
+          >
+            {tok}
+          </span>
+        );
+      })}
+    </span>
   );
-};
+}

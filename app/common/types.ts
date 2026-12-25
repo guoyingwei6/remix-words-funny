@@ -1,41 +1,169 @@
-/**
- * Front-end contracts deliberately avoid importing the server database schema.
- * This keeps the browser bundle independent from Drizzle/Workers bindings and
- * lets the data importer swap PostgreSQL records for D1 records safely.
- */
+export type DueScope = "book" | "all";
+export type FsrsGrade = "again" | "hard" | "good";
+export type MemoryStatus = "new" | "review" | "mastered";
+
+export type IWordMemorySnapshot = {
+  status: MemoryStatus;
+  dueAt: number | null;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  fsrsState: number;
+  lastReviewAt: number | null;
+};
 
 export type IBookItem = {
-  id: number | string;
+  id: number;
   slug: string;
-  cover?: string | null;
+  cover: string;
   name: string;
   wordsCount: number;
+  doneCount: number;
+  dueCount: number;
+  reviewCount: number;
+};
+
+export type IBookCatalogItem = Omit<
+  IBookItem,
+  "doneCount" | "dueCount" | "reviewCount"
+>;
+
+export type IBooksWithProgress = {
+  allBooks: IBookItem[];
+  starBooks: string[];
+  totalDone: number;
+  totalDue: number;
+  totalReview: number;
+};
+
+export type IWordRow = {
+  id: number;
+  bookSlug: string;
+  bookName?: string;
+  slug: string;
+  word: string;
+  usPronounce: string;
+  ukPronounce: string;
+  remember: string;
+  isDone: boolean;
+  memoryStatus: MemoryStatus;
+  dueAt: number | null;
+  transPreview: string;
+};
+
+export type BookCategoryId =
+  | "ielts"
+  | "toefl"
+  | "kaoyan"
+  | "cet6"
+  | "cet4"
+  | "gre"
+  | "gmat"
+  | "sat"
+  | "tem8"
+  | "tem4"
+  | "business"
+  | "senior"
+  | "junior"
+  | "primary";
+
+export type IWordsPage = {
+  items: IWordRow[];
+  nextCursor: number | null;
+};
+
+export type ISearchScope = "book" | "all";
+
+export type ISearchWordsPage = {
+  items: IWordRow[];
+  nextCursor: number | null;
+  mode: "zh" | "prefix" | "contains" | "empty";
+};
+
+export type IWordTranslation = {
+  id: number;
+  pos: string;
+  transCn: string;
+  transEn: string;
+};
+
+export type IWordTextItem = {
+  id: number;
+  content: string;
+  transCn: string;
+};
+
+export type IWordPosTextItem = {
+  id: number;
+  pos: string;
+  content: string;
+  transCn: string;
+};
+
+export type IWordAtlasExample = {
+  en: string;
+  zh: string;
+  kind: "daily" | "ielts";
+  audioUrl: string | null;
+};
+
+export type IWordAtlasInfo = {
+  atlasId: string;
+  cefr: string;
+  topic: string;
+  topicZh: string;
+  tip: string;
+  illustrationUrl: string | null;
+  examples: IWordAtlasExample[];
+};
+
+export type IWordStaticBundle = {
+  word: {
+    id: number;
+    bookSlug: string;
+    bookName: string;
+    slug: string;
+    word: string;
+    usPronounce: string;
+    ukPronounce: string;
+    remember: string;
+  };
+  translations: IWordTranslation[];
+  phrases: IWordTextItem[];
+  sentences: IWordTextItem[];
+  synonyms: IWordPosTextItem[];
+  cognates: IWordPosTextItem[];
+  atlas: IWordAtlasInfo | null;
+};
+
+export type IWordBundle = IWordStaticBundle & {
+  isDone: boolean;
+  memory: IWordMemorySnapshot;
+};
+
+export type IStudyDay = {
+  date: string;
+  count: number;
+};
+
+export type IStudyStats = {
+  totalDone: number;
+  dueNow: number;
+  activeReview: number;
+  todayDone: number;
+  streakDays: number;
+  days: IStudyDay[];
 };
 
 export type IPageWordsParams = { bookSlug: string };
 
-export type IWord = {
-  id: number | string;
-  bookSlug: string;
-  slug: string;
-  word: string;
-  usPronounce?: string | null;
-  ukPronounce?: string | null;
-  remember?: string | null;
-};
-
-export type IBook = Pick<IBookItem, "slug" | "name"> & {
-  id?: number | string;
-  cover?: string | null;
-};
-
-export type IWordItem = {
-  Book?: IBook | null;
-  Word: IWord;
-};
-
 export enum ListTabType {
   ALL = "ALL",
-  DONE = "DONE",
   UNDONE = "UNDONE",
+  DUE = "DUE",
+  DONE = "DONE",
 }
+
+export type ViewMode = "list" | "flashcard";
+export type AutoPlayMode = "off" | "uk" | "us";
