@@ -14,7 +14,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { data as rrData } from "react-router";
 import { getBooksCatalog, getWordBundle, getWordsPage } from "~/.server/queries";
-import { playWordAudio } from "~/common/audio";
+import {
+  playWordAudio,
+  preloadAudioUrl,
+  preloadImageUrl,
+} from "~/common/audio";
 import { LAST_BOOK_COOKIE } from "~/common/constants";
 import { useProgress } from "~/common/progressContext";
 import {
@@ -70,7 +74,7 @@ export const meta = ({ loaderData }: Route.MetaArgs) => [
 
 export const loader = async ({ params, context }: Route.LoaderArgs) => {
   const bookSlug = params.bookSlug ?? "";
-  const db = context.cloudflare.env.DB;
+  const db = context.cloudflare.db;
   const ctx = context.cloudflare.ctx;
 
   const [catalog, initialWordsPage] = await Promise.all([
@@ -117,8 +121,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const isDesktop = useDesktopTwoPane();
   const { themeMode, setThemeMode, cycleTheme } = useAppTheme();
   const { autoPlay, setAutoPlay } = useAutoPlay();
-  const wordDoneMutation = useWordDoneMutation();
-  const wordReviewMutation = useWordReviewMutation();
+  const { mutateAsync: setWordDoneAsync } = useWordDoneMutation();
+  const { mutateAsync: reviewWordAsync } = useWordReviewMutation();
 
   const [listTab, setListTab] = useAtom(listTabAtom);
   const [dueScope, setDueScope] = useAtom(dueScopeAtom);
@@ -152,7 +156,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const lastAutoPlayedSlugRef = useRef<string>("");
   const sessionReviewedSlugsRef = useRef<Map<string, number>>(new Map());
   const confirmedReviewedSlugsRef = useRef<Set<string>>(new Set());
-  const inFlightSlugsRef = useRef<Set<string>>(new Set());
+  const inFlightWordsRef = useRef<Set<string>>(new Set());
   const opIdRef = useRef(0);
   const pendingAdvanceRef = useRef<PendingAdvance | null>(null);
   const [pendingAdvanceTick, setPendingAdvanceTick] = useState(0);
@@ -285,12 +289,49 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     [queryClient],
   );
 
-  // Prefetch next word silently when selection moves
+  const getCachedWordAudioUrl = useCallback(
+    (slug: string, accent: "uk" | "us") => {
+      const bundle = queryClient.getQueryData(
+        trpcClient.loader.getWordBundle.queryOptions({ wordSlug: slug })
+          .queryKey,
+      );
+      if (!bundle?.atlas) return null;
+      return accent === "us"
+        ? bundle.atlas.usAudioUrl
+        : bundle.atlas.ukAudioUrl;
+    },
+    [queryClient],
+  );
+
+  // Prefetch next 3 words (bundles, images for 1..3, audio for 1..2) when selection moves
   useEffect(() => {
-    if (selectedIndex >= 0 && selectedIndex + 1 < activeItems.length) {
-      prefetchWord(activeItems[selectedIndex + 1].slug);
+    if (selectedIndex < 0) return;
+    let cancelled = false;
+    const accent: "uk" | "us" = autoPlay === "us" ? "us" : "uk";
+    for (const offset of [1, 2, 3]) {
+      const target = activeItems[selectedIndex + offset];
+      if (!target) continue;
+      const queryOpts = trpcClient.loader.getWordBundle.queryOptions({
+        wordSlug: target.slug,
+      });
+      void queryClient.prefetchQuery(queryOpts).then(() => {
+        if (cancelled) return;
+        const bundle = queryClient.getQueryData(queryOpts.queryKey);
+        if (!bundle?.atlas) return;
+        preloadImageUrl(bundle.atlas.illustrationUrl);
+        if (offset <= 2) {
+          preloadAudioUrl(
+            accent === "us"
+              ? bundle.atlas.usAudioUrl
+              : bundle.atlas.ukAudioUrl,
+          );
+        }
+      });
     }
-  }, [selectedIndex, activeItems, prefetchWord]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedIndex, activeItems, autoPlay, queryClient]);
 
   // Auto-play pronunciation on word switch when enabled
   useEffect(() => {
@@ -301,8 +342,12 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       return;
     }
     lastAutoPlayedSlugRef.current = selectedItem.slug;
-    playWordAudio(selectedItem.word, autoPlay);
-  }, [autoPlay, selectedItem]);
+    playWordAudio(
+      selectedItem.word,
+      autoPlay,
+      getCachedWordAudioUrl(selectedItem.slug, autoPlay),
+    );
+  }, [autoPlay, selectedItem, getCachedWordAudioUrl]);
 
   // Reset mobile drawer flag when crossing into desktop two-pane layout
   useEffect(() => {
@@ -625,9 +670,10 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
 
   const toggleDoneForItem = useCallback(
     (item: IWordRow, advanceInFlashcard = false) => {
-      if (inFlightSlugsRef.current.has(item.slug)) return;
+      const wordKey = item.word.trim().toLowerCase();
+      if (inFlightWordsRef.current.has(wordKey)) return;
       const opId = ++opIdRef.current;
-      inFlightSlugsRef.current.add(item.slug);
+      inFlightWordsRef.current.add(wordKey);
       const nextDone = !item.isDone;
       if (nextDone) {
         sessionReviewedSlugsRef.current.set(item.slug, opId);
@@ -640,8 +686,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
-      void wordDoneMutation
-        .mutateAsync({ wordSlug: item.slug, done: nextDone })
+      void setWordDoneAsync({ wordSlug: item.slug, done: nextDone })
         .then(() => {
           if (nextDone) {
             confirmedReviewedSlugsRef.current.add(item.slug);
@@ -663,17 +708,18 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           }
         })
         .finally(() => {
-          inFlightSlugsRef.current.delete(item.slug);
+          inFlightWordsRef.current.delete(wordKey);
         });
     },
-    [isSearching, listTab, advanceAfterRemoval, wordDoneMutation],
+    [isSearching, listTab, advanceAfterRemoval, setWordDoneAsync],
   );
 
   const reviewForItem = useCallback(
     (item: IWordRow, grade: FsrsGrade, advanceInFlashcard = false) => {
-      if (inFlightSlugsRef.current.has(item.slug)) return;
+      const wordKey = item.word.trim().toLowerCase();
+      if (inFlightWordsRef.current.has(wordKey)) return;
       const opId = ++opIdRef.current;
-      inFlightSlugsRef.current.add(item.slug);
+      inFlightWordsRef.current.add(wordKey);
       sessionReviewedSlugsRef.current.set(item.slug, opId);
       const autoRemoved =
         !isSearching &&
@@ -683,12 +729,11 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
-      void wordReviewMutation
-        .mutateAsync({
-          word: item.word,
-          wordSlug: item.slug,
-          grade,
-        })
+      void reviewWordAsync({
+        word: item.word,
+        wordSlug: item.slug,
+        grade,
+      })
         .then(() => {
           confirmedReviewedSlugsRef.current.add(item.slug);
           if (pendingAdvanceRef.current?.opId === opId) {
@@ -708,11 +753,43 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           }
         })
         .finally(() => {
-          inFlightSlugsRef.current.delete(item.slug);
+          inFlightWordsRef.current.delete(wordKey);
         });
     },
-    [isSearching, listTab, advanceAfterRemoval, wordReviewMutation],
+    [isSearching, listTab, advanceAfterRemoval, reviewWordAsync],
   );
+
+  const handleSelectRow = useCallback(
+    (item: IWordRow) => {
+      pendingAdvanceRef.current = null;
+      setSelectedSlug(item.slug);
+      if (!isDesktop) setIsWordDrawerOpen(true);
+    },
+    [isDesktop, setIsWordDrawerOpen, setSelectedSlug],
+  );
+
+  const handleReviewRow = useCallback(
+    (item: IWordRow, grade: FsrsGrade) => {
+      reviewForItem(item, grade, false);
+    },
+    [reviewForItem],
+  );
+
+  const handleToggleDoneRow = useCallback(
+    (item: IWordRow) => {
+      toggleDoneForItem(item, false);
+    },
+    [toggleDoneForItem],
+  );
+
+  const handleRevealRow = useCallback((slug: string) => {
+    setRevealedSlugs((prev) => {
+      if (prev.has(slug)) return prev;
+      const next = new Set(prev);
+      next.add(slug);
+      return next;
+    });
+  }, []);
 
   // Focus search bar when opened
   useEffect(() => {
@@ -854,7 +931,12 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
             return next;
           });
         }
-        playWordAudio(selectedItem.word, autoPlay === "us" ? "us" : "uk");
+        const accent = autoPlay === "us" ? "us" : "uk";
+        playWordAudio(
+          selectedItem.word,
+          accent,
+          getCachedWordAudioUrl(selectedItem.slug, accent),
+        );
       }
     };
 
@@ -876,6 +958,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     bundleQuery.data?.atlas?.illustrationUrl,
     hideMeaning,
     autoPlay,
+    getCachedWordAudioUrl,
     setHideMeaning,
     setIsSearchOpen,
     setIsWordDrawerOpen,
@@ -1349,23 +1432,11 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                           revealed={revealedSlugs.has(item.slug)}
                           showBookName={showBookNameInRow}
                           nowMs={renderNowMs}
-                          onSelect={() => {
-                            pendingAdvanceRef.current = null;
-                            setSelectedSlug(item.slug);
-                            if (!isDesktop) setIsWordDrawerOpen(true);
-                          }}
-                          onPrefetch={() => prefetchWord(item.slug)}
-                          onReview={(grade) =>
-                            reviewForItem(item, grade, false)
-                          }
-                          onToggleDone={() => toggleDoneForItem(item, false)}
-                          onReveal={() =>
-                            setRevealedSlugs((prev) => {
-                              const next = new Set(prev);
-                              next.add(item.slug);
-                              return next;
-                            })
-                          }
+                          onSelect={handleSelectRow}
+                          onPrefetch={prefetchWord}
+                          onReview={handleReviewRow}
+                          onToggleDone={handleToggleDoneRow}
+                          onReveal={handleRevealRow}
                         />
                       </div>
                     ))}

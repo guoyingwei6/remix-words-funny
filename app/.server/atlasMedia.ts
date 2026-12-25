@@ -1,26 +1,35 @@
-type MediaKind = "img" | "ex" | "ex2";
+type MediaKind = "img" | "ex" | "ex2" | "uk" | "us";
 
 interface MediaRoute {
   kind: MediaKind;
   atlasId: string;
   contentType: string;
-  packCol: string;
-  offsetCol: string;
-  lengthCol: string;
+  slot: number;
 }
 
-interface PackRow {
-  pack: number;
-  offset: number;
-  length: number;
+interface AtlasIndex {
+  v: number;
+  packs: string[];
+  items: Record<string, number[]>;
 }
 
 const IMG_RE = /^\/atlas\/img\/([a-zA-Z0-9._-]+)\.webp$/;
 const EX1_RE = /^\/atlas\/audio\/ex\/([a-zA-Z0-9._-]+)\.mp3$/;
 const EX2_RE = /^\/atlas\/audio\/ex2\/([a-zA-Z0-9._-]+)\.mp3$/;
+const UK_RE = /^\/atlas\/audio\/uk\/([a-zA-Z0-9._-]+)\.mp3$/;
+const US_RE = /^\/atlas\/audio\/us\/([a-zA-Z0-9._-]+)\.mp3$/;
 const BYTE_RANGE_RE = /^bytes=(\d*)-(\d*)$/i;
 
 const CACHE_CONTROL = "public, max-age=31536000, immutable";
+const INDEX_CACHE_KEY = "https://wordsfunny.internal/cache/atlas-index-v1";
+const INDEX_CACHE_CONTROL = "public, max-age=86400";
+const INDEX_R2_KEY = "packs/atlas-index.json";
+const INDEX_MEMORY_TTL_MS = 60 * 60 * 1000;
+const SAFE_PACK_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+
+let atlasIndexCache: AtlasIndex | null = null;
+let atlasIndexExpiresAt = 0;
+let atlasIndexLoading: Promise<AtlasIndex | null> | null = null;
 
 function matchMediaRoute(pathname: string): MediaRoute | null {
   const imgMatch = IMG_RE.exec(pathname);
@@ -29,9 +38,7 @@ function matchMediaRoute(pathname: string): MediaRoute | null {
       kind: "img",
       atlasId: imgMatch[1],
       contentType: "image/webp",
-      packCol: "imgPack",
-      offsetCol: "imgOffset",
-      lengthCol: "imgLength",
+      slot: 0,
     };
   }
   const ex1Match = EX1_RE.exec(pathname);
@@ -40,9 +47,7 @@ function matchMediaRoute(pathname: string): MediaRoute | null {
       kind: "ex",
       atlasId: ex1Match[1],
       contentType: "audio/mpeg",
-      packCol: "ex1Pack",
-      offsetCol: "ex1Offset",
-      lengthCol: "ex1Length",
+      slot: 1,
     };
   }
   const ex2Match = EX2_RE.exec(pathname);
@@ -51,12 +56,116 @@ function matchMediaRoute(pathname: string): MediaRoute | null {
       kind: "ex2",
       atlasId: ex2Match[1],
       contentType: "audio/mpeg",
-      packCol: "ex2Pack",
-      offsetCol: "ex2Offset",
-      lengthCol: "ex2Length",
+      slot: 2,
+    };
+  }
+  const ukMatch = UK_RE.exec(pathname);
+  if (ukMatch) {
+    return {
+      kind: "uk",
+      atlasId: ukMatch[1],
+      contentType: "audio/mpeg",
+      slot: 3,
+    };
+  }
+  const usMatch = US_RE.exec(pathname);
+  if (usMatch) {
+    return {
+      kind: "us",
+      atlasId: usMatch[1],
+      contentType: "audio/mpeg",
+      slot: 4,
     };
   }
   return null;
+}
+
+function isSafePackName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    !name.includes("..") &&
+    SAFE_PACK_NAME_RE.test(name)
+  );
+}
+
+function isValidAtlasIndex(value: unknown): value is AtlasIndex {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const obj = value as Partial<AtlasIndex>;
+  return (
+    obj.v === 1 &&
+    Array.isArray(obj.packs) &&
+    obj.packs.length > 0 &&
+    obj.packs.every(isSafePackName) &&
+    obj.items !== null &&
+    typeof obj.items === "object" &&
+    !Array.isArray(obj.items)
+  );
+}
+
+async function loadAtlasIndex(
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<AtlasIndex | null> {
+  if (atlasIndexCache && Date.now() < atlasIndexExpiresAt) {
+    return atlasIndexCache;
+  }
+  if (!atlasIndexLoading) {
+    let loaded: AtlasIndex | null = null;
+    atlasIndexLoading = (async () => {
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cacheKey = new Request(INDEX_CACHE_KEY, { method: "GET" });
+
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        const parsed: unknown = await cached.json();
+        if (isValidAtlasIndex(parsed)) {
+          loaded = parsed;
+          atlasIndexCache = parsed;
+          atlasIndexExpiresAt = Date.now() + INDEX_MEMORY_TTL_MS;
+          return parsed;
+        }
+      }
+
+      const object = await env.ATLAS_BUCKET.get(INDEX_R2_KEY);
+      if (!object) {
+        return null;
+      }
+
+      const text = await object.text();
+      const parsed: unknown = JSON.parse(text);
+      if (!isValidAtlasIndex(parsed)) {
+        throw new Error("Invalid atlas-index.json format");
+      }
+
+      ctx.waitUntil(
+        cache.put(
+          cacheKey,
+          new Response(text, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": INDEX_CACHE_CONTROL,
+            },
+          }),
+        ),
+      );
+
+      loaded = parsed;
+      atlasIndexCache = parsed;
+      atlasIndexExpiresAt = Date.now() + INDEX_MEMORY_TTL_MS;
+      return parsed;
+    })().finally(() => {
+      atlasIndexLoading = null;
+      if (!loaded) {
+        atlasIndexCache = null;
+        atlasIndexExpiresAt = 0;
+      }
+    });
+  }
+  return atlasIndexLoading;
 }
 
 function buildHeaders(contentType: string, contentLength: number): Headers {
@@ -203,26 +312,53 @@ export async function handleAtlasMediaRequest(
     return new Response(isHead ? null : cached.body, { status: 200, headers });
   }
 
-  const row = await env.DB.prepare(
-    `SELECT "${route.packCol}" AS pack, "${route.offsetCol}" AS offset, "${route.lengthCol}" AS length FROM "WordAtlas" WHERE "atlasId" = ?`,
-  )
-    .bind(route.atlasId)
-    .first<PackRow>();
+  const rowIndex = await loadAtlasIndex(env, ctx);
+  if (!rowIndex) {
+    return new Response("Atlas index not found", { status: 503 });
+  }
 
-  if (!row || row.pack < 0 || row.offset < 0 || row.length <= 0) {
+  const tuple = Object.prototype.hasOwnProperty.call(
+    rowIndex.items,
+    route.atlasId,
+  )
+    ? rowIndex.items[route.atlasId]
+    : undefined;
+  const base = route.slot * 3;
+  if (!Array.isArray(tuple) || tuple.length !== 15) {
     return new Response("Not Found", { status: 404 });
   }
 
-  const packKey = `packs/pack-${String(row.pack).padStart(2, "0")}.bin`;
+  const packIdx = tuple[base];
+  const offset = tuple[base + 1];
+  const length = tuple[base + 2];
+
+  if (
+    !Number.isSafeInteger(packIdx) ||
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(length) ||
+    packIdx < 0 ||
+    packIdx >= rowIndex.packs.length ||
+    offset < 0 ||
+    length <= 0
+  ) {
+    return new Response("Not Found", { status: 404 });
+  }
+
+  const packName = rowIndex.packs[packIdx];
+  if (!isSafePackName(packName)) {
+    return new Response("Not Found", { status: 404 });
+  }
+
+  const packKey = `packs/${packName}`;
   const object = await env.ATLAS_BUCKET.get(packKey, {
-    range: { offset: row.offset, length: row.length },
+    range: { offset, length },
   });
   if (!object) {
     return new Response("Not Found", { status: 404 });
   }
 
   const data = await object.arrayBuffer();
-  if (data.byteLength !== row.length) {
+  if (data.byteLength !== length) {
     return new Response("Upstream media slice mismatch", { status: 502 });
   }
 

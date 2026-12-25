@@ -324,6 +324,8 @@ export function WordDetailView({
                 word={word.word}
                 ukPronounce={word.ukPronounce}
                 usPronounce={word.usPronounce}
+                ukAudioUrl={atlas?.ukAudioUrl}
+                usAudioUrl={atlas?.usAudioUrl}
               />
             </div>
 
@@ -343,7 +345,7 @@ export function WordDetailView({
                   src={atlas.illustrationUrl}
                   alt={`${word.word} 记忆插画`}
                   className="block h-full w-full object-cover"
-                  loading="lazy"
+                  fetchPriority="high"
                   decoding="async"
                 />
               </button>

@@ -9,7 +9,7 @@ import {
   type LinksFunction,
 } from "react-router";
 import { getBooksWithProgress } from "~/.server/queries";
-import { ProgressContext } from "~/common/progressContext";
+import { ProgressContext, type ProgressDelta } from "~/common/progressContext";
 import { getQueryClient } from "~/common/queryClient";
 import type { IBookItem, IBooksWithProgress } from "~/common/types";
 import globalStyle from "~/styles/global.css?url";
@@ -34,7 +34,7 @@ export const links: LinksFunction = () => [
 ];
 
 export const loader = async ({ context }: Route.LoaderArgs) => {
-  return getBooksWithProgress(context.cloudflare.env.DB, context.cloudflare.ctx);
+  return getBooksWithProgress(context.cloudflare.db, context.cloudflare.ctx);
 };
 
 const THEME_INIT_SCRIPT = `(function(){try{var p=localStorage.getItem("wf_theme")||"system";var d=p==="dark"||(p==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d);document.documentElement.dataset.themePref=p;}catch(e){}})();`;
@@ -97,6 +97,43 @@ export default function App({ loaderData }: Route.ComponentProps) {
     setTotalDone((prev) => Math.max(0, prev + delta));
   }, []);
 
+  const applyLocalProgressDelta = useCallback((delta: ProgressDelta) => {
+    if (!delta.doneDelta && !delta.reviewDelta && !delta.dueDelta) return;
+    const slugSet = new Set(delta.bookSlugs);
+    if (slugSet.size > 0) {
+      setAllBooks((prev) =>
+        prev.map((b) =>
+          slugSet.has(b.slug)
+            ? {
+                ...b,
+                doneCount: Math.max(
+                  0,
+                  Math.min(b.wordsCount, b.doneCount + delta.doneDelta),
+                ),
+                reviewCount: Math.max(
+                  0,
+                  Math.min(b.wordsCount, b.reviewCount + delta.reviewDelta),
+                ),
+                dueCount: Math.max(
+                  0,
+                  Math.min(b.wordsCount, b.dueCount + delta.dueDelta),
+                ),
+              }
+            : b,
+        ),
+      );
+    }
+    if (delta.doneDelta) {
+      setTotalDone((prev) => Math.max(0, prev + delta.doneDelta));
+    }
+    if (delta.reviewDelta) {
+      setTotalReview((prev) => Math.max(0, prev + delta.reviewDelta));
+    }
+    if (delta.dueDelta) {
+      setTotalDue((prev) => Math.max(0, prev + delta.dueDelta));
+    }
+  }, []);
+
   const toggleStarBookLocal = useCallback((bookSlug: string, starred: boolean) => {
     setStarBooks((prev) => {
       const rest = prev.filter((s) => s !== bookSlug);
@@ -118,6 +155,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
           totalDue,
           totalReview,
           adjustBookDone,
+          applyLocalProgressDelta,
           toggleStarBookLocal,
           setStarBooksLocal,
           syncProgressFromServer,

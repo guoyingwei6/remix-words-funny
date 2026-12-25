@@ -6,10 +6,14 @@ export function AudioControls({
   word,
   ukPronounce,
   usPronounce,
+  ukAudioUrl,
+  usAudioUrl,
 }: {
   word: string;
   ukPronounce: string;
   usPronounce: string;
+  ukAudioUrl?: string | null;
+  usAudioUrl?: string | null;
 }) {
   const [audioState, setAudioState] = useState<{
     word: string | null;
@@ -35,7 +39,7 @@ export function AudioControls({
         type="button"
         className={`wf-btn h-8 px-2.5 ${isUkPlaying ? "border-[var(--accent)] text-[var(--accent)]" : ""}`}
         aria-label={isUkPlaying ? "暂停英音发音" : "播放英音发音"}
-        onClick={() => playWordAudio(word, "uk")}
+        onClick={() => playWordAudio(word, "uk", ukAudioUrl)}
       >
         <Volume2 size={15} strokeWidth={1.7} aria-hidden="true" />
         <span>英</span>
@@ -50,7 +54,7 @@ export function AudioControls({
         type="button"
         className={`wf-btn h-8 px-2.5 ${isUsPlaying ? "border-[var(--accent)] text-[var(--accent)]" : ""}`}
         aria-label={isUsPlaying ? "暂停美音发音" : "播放美音发音"}
-        onClick={() => playWordAudio(word, "us")}
+        onClick={() => playWordAudio(word, "us", usAudioUrl)}
       >
         <Volume2 size={15} strokeWidth={1.7} aria-hidden="true" />
         <span>美</span>

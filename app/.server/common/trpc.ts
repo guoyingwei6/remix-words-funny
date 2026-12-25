@@ -3,10 +3,10 @@ import type { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
 
 export const createTRPCContext = (
   _ctx: FetchCreateContextFnOptions,
-  env: Env,
+  db: D1DatabaseSession,
   executionCtx?: ExecutionContext,
 ) => ({
-  d1: env.DB,
+  d1: db,
   executionCtx,
 });
 

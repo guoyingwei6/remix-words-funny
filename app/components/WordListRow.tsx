@@ -1,9 +1,9 @@
 import { Check, RotateCw } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { formatMemoryRowBadge } from "~/common/fsrs";
 import type { FsrsGrade, IWordRow } from "~/common/types";
 
-export function WordListRow({
+export const WordListRow = memo(function WordListRow({
   item,
   selected,
   hideMeaning,
@@ -22,11 +22,11 @@ export function WordListRow({
   revealed: boolean;
   showBookName?: boolean;
   nowMs?: number;
-  onSelect: () => void;
-  onPrefetch: () => void;
-  onReview: (grade: FsrsGrade) => void;
-  onToggleDone: () => void;
-  onReveal: () => void;
+  onSelect: (item: IWordRow) => void;
+  onPrefetch: (slug: string) => void;
+  onReview: (item: IWordRow, grade: FsrsGrade) => void;
+  onToggleDone: (item: IWordRow) => void;
+  onReveal: (slug: string) => void;
 }) {
   const hoverTimer = useRef<number | null>(null);
   const phonetic = item.ukPronounce || item.usPronounce;
@@ -95,7 +95,7 @@ export function WordListRow({
       style={{ borderColor: "var(--border)" }}
       onMouseEnter={() => {
         if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-        hoverTimer.current = window.setTimeout(onPrefetch, 80);
+        hoverTimer.current = window.setTimeout(() => onPrefetch(item.slug), 80);
       }}
       onMouseLeave={() => {
         if (hoverTimer.current) {
@@ -110,7 +110,7 @@ export function WordListRow({
             <button
               type="button"
               aria-pressed={selected}
-              onClick={onSelect}
+              onClick={() => onSelect(item)}
               className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
             >
               {wordHeader}
@@ -119,7 +119,7 @@ export function WordListRow({
               <button
                 type="button"
                 aria-label={`揭晓 ${item.word} 的释义`}
-                onClick={onReveal}
+                onClick={() => onReveal(item.slug)}
                 className="wf-mask cursor-pointer border-0 p-0 text-left text-[13px]"
               >
                 {item.transPreview}
@@ -130,7 +130,7 @@ export function WordListRow({
           <button
             type="button"
             aria-pressed={selected}
-            onClick={onSelect}
+            onClick={() => onSelect(item)}
             className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
           >
             {wordHeader}
@@ -155,7 +155,7 @@ export function WordListRow({
           title={reviewTitle}
           onClick={(e) => {
             e.stopPropagation();
-            onReview(reviewGrade);
+            onReview(item, reviewGrade);
           }}
           className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-[background-color,border-color,color] duration-150 ease-[var(--ease-out)]"
           style={{
@@ -176,7 +176,7 @@ export function WordListRow({
           aria-pressed={item.isDone}
           onClick={(e) => {
             e.stopPropagation();
-            onToggleDone();
+            onToggleDone(item);
           }}
           className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-[background-color,border-color,color] duration-150 ease-[var(--ease-out)]"
           style={{
@@ -194,4 +194,4 @@ export function WordListRow({
       </div>
     </div>
   );
-}
+});

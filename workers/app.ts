@@ -1,11 +1,16 @@
 import { createRequestHandler } from "react-router";
 import { handleAtlasMediaRequest } from "../app/.server/atlasMedia";
+import {
+  attachD1BookmarkCookie,
+  createD1Session,
+} from "../app/.server/d1Session";
 
 declare module "react-router" {
   export interface AppLoadContext {
     cloudflare: {
       env: Env;
       ctx: ExecutionContext;
+      db: D1DatabaseSession;
     };
   }
 }
@@ -16,12 +21,14 @@ const requestHandler = createRequestHandler(
 );
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
     if (new URL(request.url).pathname.startsWith("/atlas/")) {
       return handleAtlasMediaRequest(request, env, ctx);
     }
-    return requestHandler(request, {
-      cloudflare: { env, ctx },
+    const { db, inputBookmark } = createD1Session(env, request);
+    const response = await requestHandler(request, {
+      cloudflare: { env, ctx, db },
     });
+    return attachD1BookmarkCookie(request, response, db, inputBookmark);
   },
 } satisfies ExportedHandler<Env>;

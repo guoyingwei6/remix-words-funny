@@ -24,6 +24,8 @@ import type {
   MemoryStatus,
 } from "~/common/types";
 
+export type D1Queryable = Pick<D1Database, "prepare" | "batch">;
+
 const BOOKS_CACHE_KEY = "https://wordsfunny.internal/cache/books-catalog-v1";
 const BOOKS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const WORD_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -161,6 +163,8 @@ function normalizeWordAtlas(
     tip: String(raw.tip ?? "").trim(),
     illustrationUrl:
       Number(raw.imgPack ?? -1) >= 0 ? `/atlas/img/${atlasId}.webp` : null,
+    ukAudioUrl: `/atlas/audio/uk/${atlasId}.mp3`,
+    usAudioUrl: `/atlas/audio/us/${atlasId}.mp3`,
     examples,
   };
 }
@@ -184,7 +188,7 @@ function normalizeWordRow(raw: Record<string, unknown>): IWordRow {
 }
 
 export async function getBooksCatalog(
-  db: D1Database,
+  db: D1Queryable,
   ctx?: ExecutionContext,
 ): Promise<IBookCatalogItem[]> {
   const now = Date.now();
@@ -249,7 +253,7 @@ export async function getBooksCatalog(
 }
 
 export async function getBooksWithProgress(
-  db: D1Database,
+  db: D1Queryable,
   ctx?: ExecutionContext,
 ): Promise<IBooksWithProgress> {
   const nowMs = Date.now();
@@ -337,7 +341,7 @@ export async function getBooksWithProgress(
 }
 
 export async function getFirstStarredBookSlug(
-  db: D1Database,
+  db: D1Queryable,
 ): Promise<string | null> {
   const row = await db
     .prepare(`SELECT bookSlug FROM "StarBook" ORDER BY updatedAt DESC LIMIT 1`)
@@ -355,7 +359,7 @@ const TRANS_PREVIEW_SQL = `(
 ) AS transPreview`;
 
 export async function getWordsPage(
-  db: D1Database,
+  db: D1Queryable,
   params: {
     bookSlug: string;
     tab: ListTabType;
@@ -458,11 +462,11 @@ export async function getWordsPage(
 }
 
 function buildWordCacheKey(wordSlug: string): string {
-  return `https://wordsfunny.internal/cache/word-bundle-v2/${encodeURIComponent(wordSlug)}`;
+  return `https://wordsfunny.internal/cache/word-bundle-v3/${encodeURIComponent(wordSlug)}`;
 }
 
 export async function getWordBundle(
-  db: D1Database,
+  db: D1Queryable,
   wordSlug: string,
   ctx?: ExecutionContext,
 ): Promise<IWordBundle | null> {
@@ -649,7 +653,7 @@ export async function getWordBundle(
 }
 
 export async function searchWords(
-  db: D1Database,
+  db: D1Queryable,
   params: {
     keyword: string;
     bookSlug?: string;
@@ -829,7 +833,7 @@ export async function searchWords(
   };
 }
 
-export async function getStudyStats(db: D1Database): Promise<IStudyStats> {
+export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   const nowMs = Date.now();
   const todayKey = shanghaiDateKey(nowMs);
   // Start of UTC+8 day 185 days ago
@@ -905,7 +909,7 @@ export async function getStudyStats(db: D1Database): Promise<IStudyStats> {
 }
 
 export async function reviewWordState(
-  db: D1Database,
+  db: D1Queryable,
   params: { word: string; wordSlug?: string; grade: FsrsGrade },
 ): Promise<{
   wordLower: string;
@@ -913,48 +917,53 @@ export async function reviewWordState(
   graduated: boolean;
   intervalLabel: string;
 }> {
-  let authoritativeWord: string;
+  let row: Record<string, unknown> | null;
   if (params.wordSlug) {
-    const wordRow = await db
-      .prepare(`SELECT word FROM "Word" WHERE slug = ?1 LIMIT 1`)
+    row = await db
+      .prepare(
+        `SELECT w.word,
+                wm.wordLower AS memWordLower,
+                wm.status, wm.dueAt, wm.stability, wm.difficulty,
+                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt, wm.updatedAt
+         FROM "Word" w
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
+         WHERE w.slug = ?1
+         LIMIT 1`,
+      )
       .bind(params.wordSlug)
-      .first<{ word: string }>();
-    if (!wordRow) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
-    }
-    authoritativeWord = wordRow.word;
+      .first<Record<string, unknown>>();
   } else {
     const candidateLower = normalizeWordLower(params.word);
     if (!candidateLower) {
       throw new TRPCError({ code: "BAD_REQUEST", message: "单词不能为空" });
     }
-    const wordRow = await db
-      .prepare(`SELECT word FROM "Word" WHERE word = ?1 COLLATE NOCASE LIMIT 1`)
+    row = await db
+      .prepare(
+        `SELECT w.word,
+                wm.wordLower AS memWordLower,
+                wm.status, wm.dueAt, wm.stability, wm.difficulty,
+                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt, wm.updatedAt
+         FROM "Word" w
+         LEFT JOIN "WordMemory" wm ON wm.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
+         WHERE w.word = ?1 COLLATE NOCASE
+         LIMIT 1`,
+      )
       .bind(candidateLower)
-      .first<{ word: string }>();
-    if (!wordRow) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
-    }
-    authoritativeWord = wordRow.word;
+      .first<Record<string, unknown>>();
+  }
+  if (!row) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
   }
 
-  const wordLower = normalizeWordLower(authoritativeWord);
+  const wordLower = normalizeWordLower(String(row.word ?? ""));
   if (!wordLower) {
     throw new TRPCError({ code: "BAD_REQUEST", message: "单词不能为空" });
   }
 
-  const prevRow = await db
-    .prepare(
-      `SELECT status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt, updatedAt
-       FROM "WordMemory"
-       WHERE wordLower = ?1 COLLATE NOCASE
-       LIMIT 1`,
-    )
-    .bind(wordLower)
-    .first<Record<string, unknown>>();
-  const prev = prevRow ? normalizeMemorySnapshot(prevRow) : null;
-  const prevUpdatedAt = prevRow ? Number(prevRow.updatedAt ?? 0) : null;
-  const prevReps = prevRow ? Number(prevRow.reps ?? 0) : null;
+  const hasPrevRow = row.memWordLower != null;
+  const prev = hasPrevRow ? normalizeMemorySnapshot(row) : null;
+  const prevUpdatedAt = hasPrevRow ? Number(row.updatedAt ?? 0) : null;
+  const prevReps = hasPrevRow ? Number(row.reps ?? 0) : null;
 
   const rawNowMs = Date.now();
   const nowMs =
@@ -973,7 +982,7 @@ export async function reviewWordState(
   const dueAt = memory.dueAt ?? nowMs;
   const scheduledDays = Math.max(0, Math.round((dueAt - nowMs) / DAY_MS));
 
-  const memoryStmt = prevRow
+  const memoryStmt = hasPrevRow
     ? db
         .prepare(
           `UPDATE "WordMemory"
@@ -1085,7 +1094,7 @@ export async function reviewWordState(
 }
 
 export async function setWordDoneState(
-  db: D1Database,
+  db: D1Queryable,
   wordSlug: string,
   done: boolean,
 ): Promise<{
@@ -1213,7 +1222,7 @@ export async function setWordDoneState(
 }
 
 export async function setBookStarState(
-  db: D1Database,
+  db: D1Queryable,
   bookSlug: string,
   starred: boolean,
 ): Promise<{ bookSlug: string; starred: boolean }> {
@@ -1237,7 +1246,7 @@ export async function setBookStarState(
 }
 
 export async function setStarBooksBatch(
-  db: D1Database,
+  db: D1Queryable,
   bookSlugs: string[],
 ): Promise<{ starBooks: string[] }> {
   if (bookSlugs.length === 0) {

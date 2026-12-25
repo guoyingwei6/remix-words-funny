@@ -158,7 +158,13 @@ export function FlashcardView({
             {item.word}
           </h2>
           <div className="mt-4">
-            <AudioControls word={item.word} ukPronounce={uk} usPronounce={us} />
+            <AudioControls
+              word={item.word}
+              ukPronounce={uk}
+              usPronounce={us}
+              ukAudioUrl={atlas?.ukAudioUrl}
+              usAudioUrl={atlas?.usAudioUrl}
+            />
           </div>
 
           {!revealed && hinted && atlas?.illustrationUrl ? (

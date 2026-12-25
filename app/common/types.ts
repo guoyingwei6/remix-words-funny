@@ -115,6 +115,8 @@ export type IWordAtlasInfo = {
   topicZh: string;
   tip: string;
   illustrationUrl: string | null;
+  ukAudioUrl: string | null;
+  usAudioUrl: string | null;
   examples: IWordAtlasExample[];
 };
 

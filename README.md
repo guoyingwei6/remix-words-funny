@@ -13,10 +13,10 @@
 | 词库初始化   | 手工下载 PikPak CSV，并按表导入 PostgreSQL       | 脚本直接下载公开词库、规范化并生成 D1 SQL，支持自动缓存和分片                  |
 | 词库范围     | 上游校验目标为 152,543 个单词                    | 支持 `all` 完整模式和 `ielts` 雅思模式；完整模式实测 81 本、153,009 个单词     |
 | 核心学习功能 | 词书、搜索、详情、发音、收藏、掌握状态、学习日历 | 14 分类词书管理、双栏词典/专注闪卡、防剧透看图提示、插画灯箱、例句整句朗读、跨词书 FSRS 间隔复习、遮罩自测、中英双语检索、英/美自动播音、快捷键、东八区热力图与单实例共享进度 |
-| 数据查询与首屏加载 | 常规分页与客户端加载，详情按关联表多次请求 | SSR 首屏直出（含首屏词表与首词详情）、主键游标分页、词条详情单次 `DB.batch()`、实例 LRU 与边缘缓存、自托管 WOFF2 字体 |
+| 数据查询与首屏加载 | 常规分页与客户端加载，详情按关联表多次请求 | SSR 首屏直出（含首屏词表与首词详情）、主键游标分页、词条详情单次 `DB.batch()`、`reviewWordState` `LEFT JOIN` 合并查询、D1 Global Read Replication + Sessions API（`wf_d1_bookmark` Cookie）、实例 LRU 与边缘缓存、下 3 词批量预加载池、1.5 秒防抖合并进度同步、列表 `React.memo`、自托管 WOFF2 字体 |
 | 社区功能     | 用户头像、评论、回复、投票                       | 为简化个人部署而删除                                                           |
 | 显示模式     | 浅色 / 深色                                      | 跟随系统 / 暖纸白浅色 / 深墨蓝夜读三态主题，首次访问默认跟随设备               |
-| HTTPS 兼容   | 发音资源使用 HTTP，HTTPS 页面可能被浏览器拦截    | 发音地址改为 HTTPS，并补充播放、暂停及错误状态处理                             |
+| HTTPS 兼容   | 发音资源使用 HTTP，HTTPS 页面可能被浏览器拦截    | 7,298 核心词走 R2 真人英/美发音，未覆盖词及播放异常自动回退有道 HTTPS，并补充播放、暂停及错误状态处理 |
 | 免费自部署   | 需要自行承担服务器和 PostgreSQL 资源             | 面向 Cloudflare 免费额度设计；个人低频使用通常无需 VPS                         |
 
 这不是上游多用户系统的等价替代品：所有访问者默认共享同一份收藏和学习进度。如果要让不同用户拥有彼此隔离的进度，需要进一步为状态表增加用户维度；仅在 Cloudflare Access 中放行多个邮箱并不会自动实现数据隔离。
@@ -29,7 +29,7 @@
 - **记忆插画、灯箱与防剧透看图提示**：覆盖词条展示 CEFR 等级、话题、用法辨析与 `512×512` 记忆插画缩略图，点击可在灯箱中放大查看；闪卡正面默认隐藏插画，按 `I` 或点击「看图提示」后展开，揭晓后主按钮自动切到「模糊」避免误判掌握
 - **遮罩自测与专注闪卡**：顶栏支持一键切换「遮罩自测」（默认隐藏中文释义，悬停、点击遮罩或按 `Space` 揭晓）以及「列表 / 闪卡」专注背词模式；闪卡正面支持直接按 `A/S/D/F` 盲评秒切下一张，按 `K / ↑` 回翻本轮已评词自动展开背面；列表页尾评分后自动续页衔接
 - **中英双语检索与联动查词**：支持在当前词书或全库范围内按英文前缀索引、词根/后缀包含匹配（全库完整游标分页）或中文释义检索；详情与例句中的英文单词支持点击直接发起全库检索
-- **完整词典详情与真人例句朗读**：展示音标、英/美真人发音（支持切词自动播音）、用法辨析、助记、中英文释义、常用短语、分层双语例句（日常语境 / 雅思学术，附整句真人朗读播放与暂停）、同义词与同根词；切换记忆状态支持乐观更新、跨词书同步与失败局部回滚
+- **完整词典详情与真人例句朗读**：展示音标、英/美真人发音（7,298 核心词直出 R2 真人音，其余词及异常自动回退有道 HTTPS，支持切词自动播音）、用法辨析、助记、中英文释义、常用短语、分层双语例句（日常语境 / 雅思学术，附整句真人朗读播放与暂停）、同义词与同根词；切词自动批预取下 3 词详情与插画、预热下 2 词当前口音音频；连续评分实时更新本地计数，停手 1.5 秒后合并同步全库统计，后台页签标脏待切回再刷新，失败局部回滚
 - **永久学习打卡与三态主题**：使用独立 `StudyLog` 表按东八区日期永久记录学习打卡（「今日已学」同日同词去重记 1 词，取消掌握不删历史日期，连续学习天数无 186 天截断）；提供跟随系统、暖纸白浅色与深墨蓝夜读三态主题，并通过首屏内联脚本与服务端时钟同步避免闪烁与水合差异
 
 ### 键盘快捷键
@@ -51,12 +51,12 @@
 ## 技术架构
 
 - React Router 7 SSR（首屏直出词书目录、首屏词表与首词详情，Cookie 记忆上次在学词书）
-- Cloudflare Workers + Static Assets + 可选私有 R2（`ATLAS_BUCKET` 存放打包后的插画与例句音频分片，由 Worker `/atlas/*` 边缘路由按字节 Range 切片读取；启用 `observability` 日志与链路追踪）
-- Cloudflare D1（SQLite；运行时使用原生参数化 SQL、`DB.batch()`、主键游标分页、Worker 实例 LRU 与 Cloudflare Cache API 边缘缓存；Drizzle ORM 仅用于 schema 与迁移定义）
+- Cloudflare Workers + Static Assets + 可选私有 R2（`ATLAS_BUCKET` 存放 32 个图文例句分片 + 10 个英/美单词音频分片共约 551 MiB，以及 `packs/atlas-index.json` 紧凑索引；Worker `/atlas/*` 边缘路由脱离 D1 查询，通过模块级内存索引缓存、`caches.default` 与 R2 字节 Range 切片直出插画、英/美单词发音与例句音频；启用 `observability` 日志与链路追踪）
+- Cloudflare D1（SQLite；支持开启 Global Read Replication 与 `D1Database.withSession()` + `wf_d1_bookmark` Cookie 读写一致；运行时使用原生参数化 SQL、`DB.batch()`、`reviewWordState` `LEFT JOIN` 合并查询、主键游标分页、Worker 实例 LRU 与 Cloudflare Cache API 边缘缓存；Drizzle ORM 仅用于 schema 与迁移定义）
 - Tailwind CSS 4 + 自托管 WOFF2 字体（`Merriweather` 英文词头 + `Schibsted Grotesk` 界面与音标；无 HeroUI / Framer Motion 运行时依赖）
 - tRPC v11 + TanStack React Query v5 + Jotai
 - 词库来源：[kajweb/dict](https://github.com/kajweb/dict)（完整模式 81 本、153,009 词）
-- 记忆插画与精选分层例句朗读来源：[Word Atlas contributors](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）
+- 记忆插画、核心词英/美真人发音与精选分层例句朗读来源：[Word Atlas contributors](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）
 
 ## 准备工作
 
@@ -170,6 +170,8 @@ pnpm exec wrangler d1 create wordsfunny
 pnpm db:migrate:remote
 ```
 
+可选：在 Cloudflare 控制台的 D1 设置中开启 **Read Replication**（`mode: "auto"`），应用已内置 `D1Database.withSession()` 与 `wf_d1_bookmark` Cookie 会话一致性，可将读请求路由至就近副本并保持写后立即可读。
+
 ## 生成词库
 
 导入程序会直接从 `kajweb/dict` 下载词书文件并生成 D1 SQL，不需要原项目的 PikPak CSV。
@@ -211,15 +213,15 @@ done
 
 第一片会先清空旧词库和学习状态。如果中途失败，排除网络问题后从第一片重新开始最稳妥；不要跳过失败分片。实测完整库共 81 本、153,009 个单词，导入精确 D1/SQLite schema 后约 295 MiB，低于 500 MB 容量线。
 
-## 可选：导入词光（Word Atlas）插画与例句朗读
+## 可选：导入词光（Word Atlas）插画、英/美发音与例句朗读
 
-执行 `pnpm db:migrate:remote` 创建 `WordAtlas`、`WordMemory` 与 `StudyLog` 增量表后，如希望启用 `512×512` 记忆插画、分层双语例句/用法辨析与例句整句真人朗读，可运行：
+执行 `pnpm db:migrate:remote` 创建 `WordAtlas`、`WordMemory` 与 `StudyLog` 增量表后，如希望启用 `512×512` 记忆插画、7,298 核心词英/美真人发音、分层双语例句/用法辨析与例句整句真人朗读，可运行：
 
 ```bash
 python3 scripts/sync-word-atlas.py
 ```
 
-脚本会拉取 [designfuchen/word-atlas](https://github.com/designfuchen/word-atlas)（`CC BY 4.0`）素材至 `.cache/word-atlas-src`，将全部插画与 MP3 音频均衡打包为 32 个分片上传到 R2 桶 `wordsfunny-atlas`（总计约 430 MiB），并在 `data/word-atlas/sql/` 生成 `atlas-part-*.sql` 分片索引。随后按顺序将 SQL 分片导入远端 D1 即可生效（跳过 `--skip-upload` 仅本地打包；若未绑定 `ATLAS_BUCKET` 或未导入 `WordAtlas`，词典与 FSRS 功能仍可正常运行）。
+脚本会拉取 [designfuchen/word-atlas](https://github.com/designfuchen/word-atlas)（`CC BY 4.0`）素材至 `.cache/word-atlas-src`，校验英/美音全覆盖后，生成 32 个图文例句分片（约 430 MiB）、10 个英/美单词音频分片（约 120 MiB）和 `packs/atlas-index.json` 紧凑索引（总计约 551 MiB），并按两阶段顺序上传到 R2 桶 `wordsfunny-atlas`（先传全部 `.bin` 分片，成功后再上传索引）；同时在 `data/word-atlas/sql/` 生成 `atlas-part-*.sql` 分片供导入远端 D1。运行时 `/atlas/*` 直接读 R2 索引与分片，不占用 D1 查询（跳过 `--skip-upload` 仅本地打包；若未绑定 `ATLAS_BUCKET` 或未导入 `WordAtlas`，词典与 FSRS 功能仍可正常运行）。
 
 ```bash
 for part in data/word-atlas/sql/atlas-part-*.sql; do
@@ -283,6 +285,6 @@ Cloudflare Access 不需要修改本项目代码，也不需要在应用中重�
 
 截至本次改造时，原项目的 `package.json` 标注为 MIT，但仓库根目录未附独立的 `LICENSE` 文本；`kajweb/dict` 词库仓库也没有发现清晰的授权说明。个人自用部署与公开再发布不是同一风险等级。在公开发布镜像、预构建数据库或提供公开服务前，建议先确认原作者和词库权利方的授权范围。
 
-插画与精选例句朗读源自 [Word Atlas contributors](https://github.com/designfuchen/word-atlas)，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。
+插画、核心词英/美真人发音与精选例句朗读源自 [Word Atlas contributors](https://github.com/designfuchen/word-atlas)，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。
 
 本项目不会提交 Cloudflare Token、Cookie、密码或其他认证凭据。Wrangler 配置中的账号资源 ID 不是密钥，但自行部署时必须替换为自己账号下创建的资源。

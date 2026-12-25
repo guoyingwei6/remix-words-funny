@@ -19,7 +19,7 @@ function readCookie(header: string | null, name: string): string | null {
 }
 
 export const loader = async ({ request, context }: Route.LoaderArgs) => {
-  const db = context.cloudflare.env.DB;
+  const db = context.cloudflare.db;
   const catalog = await getBooksCatalog(db, context.cloudflare.ctx);
   if (catalog.length === 0) {
     throw new Response(null, {

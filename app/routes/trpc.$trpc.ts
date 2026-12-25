@@ -9,7 +9,11 @@ const handleRequest = (args: Route.LoaderArgs | Route.ActionArgs) => {
     req: args.request,
     router: appRouter,
     createContext: (ctx) =>
-      createTRPCContext(ctx, args.context.cloudflare.env, args.context.cloudflare.ctx),
+      createTRPCContext(
+        ctx,
+        args.context.cloudflare.db,
+        args.context.cloudflare.ctx,
+      ),
   });
 };
 

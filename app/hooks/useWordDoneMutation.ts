@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
 import { EMPTY_WORD_MEMORY, scheduleFsrsReview } from "~/common/fsrs";
-import { useProgress } from "~/common/progressContext";
+import { useProgress, type ProgressDelta } from "~/common/progressContext";
 import { toastMessageAtom } from "~/common/store";
 import { trpcClient } from "~/common/trpc";
 import {
@@ -43,6 +43,11 @@ type OptimisticWordContext = {
   seq: number;
   skippedOptimistic: boolean;
   targetSlugs: Set<string>;
+  bookSlugs: string[];
+  appliedDelta: ProgressDelta | null;
+  predictedMemory: IWordMemorySnapshot | null;
+  prevMemory: IWordMemorySnapshot | null;
+  deltaNowMs: number;
   prevWordRows: SavedRowPosition[];
   prevSearchRows: SavedSearchRow[];
   prevBundles: SavedBundleState[];
@@ -50,6 +55,132 @@ type OptimisticWordContext = {
 
 const wordOpSeq = new Map<string, number>();
 let progressSyncSeq = 0;
+let progressSyncTimer: number | null = null;
+let inFlightProgressMutations = 0;
+
+function isConflictError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const data = (err as { data?: { code?: unknown } }).data;
+  return data?.code === "CONFLICT";
+}
+
+function beginProgressMutation() {
+  inFlightProgressMutations += 1;
+  ++progressSyncSeq;
+  if (progressSyncTimer !== null) {
+    window.clearTimeout(progressSyncTimer);
+    progressSyncTimer = null;
+  }
+}
+
+function scheduleProgressSync(
+  queryClient: ReturnType<typeof useQueryClient>,
+  syncProgressFromServer: ReturnType<
+    typeof useProgress
+  >["syncProgressFromServer"],
+  showToast: (msg: string) => void,
+  delayMs = 1500,
+) {
+  if (progressSyncTimer !== null) {
+    window.clearTimeout(progressSyncTimer);
+  }
+  const syncSeq = ++progressSyncSeq;
+  progressSyncTimer = window.setTimeout(() => {
+    progressSyncTimer = null;
+    void queryClient
+      .cancelQueries(trpcClient.loader.getBooksWithProgress.pathFilter())
+      .then(() =>
+        queryClient.fetchQuery(
+          trpcClient.loader.getBooksWithProgress.queryOptions(undefined, {
+            staleTime: 0,
+          }),
+        ),
+      )
+      .then((data) => {
+        if (syncSeq !== progressSyncSeq) return;
+        syncProgressFromServer(data);
+      })
+      .catch(() => {
+        if (syncSeq !== progressSyncSeq) return;
+        showToast("进度同步失败，请稍后刷新");
+      });
+  }, delayMs);
+}
+
+function isMemoryDue(memory: IWordMemorySnapshot, nowMs: number): boolean {
+  return (
+    memory.status === "review" &&
+    (memory.dueAt === null || memory.dueAt <= nowMs)
+  );
+}
+
+function computeProgressDelta(
+  bookSlugs: string[],
+  fromMemory: IWordMemorySnapshot,
+  toMemory: IWordMemorySnapshot,
+  nowMs: number,
+): ProgressDelta {
+  const prevDone = fromMemory.status === "mastered" ? 1 : 0;
+  const nextDone = toMemory.status === "mastered" ? 1 : 0;
+  const prevReview = fromMemory.status === "review" ? 1 : 0;
+  const nextReview = toMemory.status === "review" ? 1 : 0;
+  const prevWasDue = isMemoryDue(fromMemory, nowMs) ? 1 : 0;
+  const nextIsDue = isMemoryDue(toMemory, nowMs) ? 1 : 0;
+  return {
+    bookSlugs,
+    doneDelta: nextDone - prevDone,
+    reviewDelta: nextReview - prevReview,
+    dueDelta: nextIsDue - prevWasDue,
+  };
+}
+
+function negateDelta(delta: ProgressDelta): ProgressDelta {
+  return {
+    bookSlugs: delta.bookSlugs,
+    doneDelta: -delta.doneDelta,
+    reviewDelta: -delta.reviewDelta,
+    dueDelta: -delta.dueDelta,
+  };
+}
+
+function reconcileServerDelta(
+  applyLocalProgressDelta: (delta: ProgressDelta) => void,
+  ctx: OptimisticWordContext | undefined,
+  serverMemory: IWordMemorySnapshot,
+  fallbackNowMs: number,
+) {
+  if (!ctx) return;
+  if (!ctx.skippedOptimistic && ctx.predictedMemory && ctx.appliedDelta) {
+    const corr = computeProgressDelta(
+      ctx.bookSlugs,
+      ctx.predictedMemory,
+      serverMemory,
+      ctx.deltaNowMs,
+    );
+    if (corr.doneDelta || corr.reviewDelta || corr.dueDelta) {
+      applyLocalProgressDelta(corr);
+      ctx.appliedDelta = {
+        bookSlugs: ctx.bookSlugs,
+        doneDelta: ctx.appliedDelta.doneDelta + corr.doneDelta,
+        reviewDelta: ctx.appliedDelta.reviewDelta + corr.reviewDelta,
+        dueDelta: ctx.appliedDelta.dueDelta + corr.dueDelta,
+      };
+    }
+    return;
+  }
+  if (ctx.prevMemory) {
+    const corr = computeProgressDelta(
+      ctx.bookSlugs,
+      ctx.prevMemory,
+      serverMemory,
+      fallbackNowMs,
+    );
+    if (corr.doneDelta || corr.reviewDelta || corr.dueDelta) {
+      applyLocalProgressDelta(corr);
+      ctx.appliedDelta = corr;
+    }
+  }
+}
 
 function nextWordSeq(wordLower: string): number {
   const seq = (wordOpSeq.get(wordLower) ?? 0) + 1;
@@ -122,8 +253,10 @@ function resolveWordInfo(
 ): {
   wordLower: string;
   prevMemory: IWordMemorySnapshot;
+  prevMemoryForDelta: IWordMemorySnapshot | null;
   hasAuthoritativeMemory: boolean;
   targetSlugs: Set<string>;
+  bookSlugs: string[];
 } {
   const wordsEntries = queryClient.getQueriesData<InfiniteData<IWordsPage>>(
     trpcClient.loader.getWordsPage.pathFilter(),
@@ -136,6 +269,7 @@ function resolveWordInfo(
   );
 
   const targetSlugs = new Set<string>();
+  const bookSlugSet = new Set<string>();
   if (params.wordSlug) targetSlugs.add(params.wordSlug);
 
   let wordLower = params.word ? normalizeWord(params.word) : "";
@@ -175,14 +309,17 @@ function resolveWordInfo(
   }
 
   let prevMemory: IWordMemorySnapshot = EMPTY_WORD_MEMORY;
+  let prevMemoryForDelta: IWordMemorySnapshot | null = null;
   let hasAuthoritativeMemory = false;
 
   if (wordLower) {
     for (const [, data] of bundleEntries) {
       if (data && normalizeWord(data.word.word) === wordLower) {
         targetSlugs.add(data.word.slug);
+        if (data.word.bookSlug) bookSlugSet.add(data.word.bookSlug);
         if (!hasAuthoritativeMemory) {
           prevMemory = data.memory;
+          prevMemoryForDelta = data.memory;
           hasAuthoritativeMemory = true;
         }
       }
@@ -194,16 +331,21 @@ function resolveWordInfo(
         for (const row of page.items) {
           if (normalizeWord(row.word) === wordLower) {
             targetSlugs.add(row.slug);
+            if (row.bookSlug) bookSlugSet.add(row.bookSlug);
             if (rowStatus === null) {
               rowStatus = row.memoryStatus;
-              if (!hasAuthoritativeMemory && row.memoryStatus !== "review") {
-                prevMemory = {
+              if (!hasAuthoritativeMemory) {
+                const rowMemory: IWordMemorySnapshot = {
                   ...EMPTY_WORD_MEMORY,
                   status: row.memoryStatus,
                   dueAt: row.dueAt,
                   reps: row.memoryStatus === "new" ? 0 : 1,
                 };
-                hasAuthoritativeMemory = true;
+                prevMemoryForDelta = rowMemory;
+                if (row.memoryStatus !== "review") {
+                  prevMemory = rowMemory;
+                  hasAuthoritativeMemory = true;
+                }
               }
             }
           }
@@ -212,7 +354,14 @@ function resolveWordInfo(
     }
   }
 
-  return { wordLower, prevMemory, hasAuthoritativeMemory, targetSlugs };
+  return {
+    wordLower,
+    prevMemory,
+    prevMemoryForDelta,
+    hasAuthoritativeMemory,
+    targetSlugs,
+    bookSlugs: [...bookSlugSet],
+  };
 }
 
 function applyOptimisticWordState(
@@ -426,36 +575,47 @@ function settleProgressAndLists(
   >["syncProgressFromServer"],
   showToast: (msg: string) => void,
   ctx: OptimisticWordContext | undefined,
+  err: unknown,
 ) {
+  if (ctx) {
+    inFlightProgressMutations = Math.max(0, inFlightProgressMutations - 1);
+  }
+  const isError = Boolean(err);
+  const isConflict = isConflictError(err);
+
   if (ctx && ctx.seq !== wordOpSeq.get(ctx.wordLower)) {
+    if (inFlightProgressMutations === 0) {
+      scheduleProgressSync(
+        queryClient,
+        syncProgressFromServer,
+        showToast,
+        isConflict ? 0 : 1500,
+      );
+    }
     return;
   }
 
-  const syncSeq = ++progressSyncSeq;
-  void queryClient
-    .cancelQueries(trpcClient.loader.getBooksWithProgress.pathFilter())
-    .then(() =>
-      queryClient.fetchQuery(
-        trpcClient.loader.getBooksWithProgress.queryOptions(undefined, {
-          staleTime: 0,
-        }),
-      ),
-    )
-    .then((data) => {
-      if (syncSeq !== progressSyncSeq) return;
-      syncProgressFromServer(data);
-    })
-    .catch(() => {
-      if (syncSeq !== progressSyncSeq) return;
-      showToast("进度同步失败，请稍后刷新");
-    });
+  if (inFlightProgressMutations === 0) {
+    scheduleProgressSync(
+      queryClient,
+      syncProgressFromServer,
+      showToast,
+      isConflict ? 0 : 1500,
+    );
+  }
 
-  void queryClient.invalidateQueries(
-    trpcClient.loader.getStudyStats.pathFilter(),
-  );
+  void queryClient.invalidateQueries({
+    ...trpcClient.loader.getStudyStats.pathFilter(),
+    refetchType: "active",
+  });
   void queryClient.invalidateQueries({
     ...trpcClient.loader.getWordsPage.pathFilter(),
+    refetchType:
+      isError || ctx?.skippedOptimistic ? "active" : "none",
     predicate: (query) => {
+      if (isConflict && ctx?.wordLower) {
+        return queryHasWordInPages(query, ctx.wordLower);
+      }
       const input = (
         query.queryKey[1] as { input?: { tab?: ListTabType } } | undefined
       )?.input;
@@ -465,13 +625,32 @@ function settleProgressAndLists(
   });
 
   if (ctx?.wordLower) {
-    void queryClient.invalidateQueries({
-      ...trpcClient.loader.getWordBundle.pathFilter(),
-      predicate: (query) =>
-        bundleQueryMatchesWord(query, ctx.wordLower, ctx.targetSlugs),
-    });
+    if (isConflict) {
+      void queryClient.invalidateQueries({
+        ...trpcClient.loader.getWordBundle.pathFilter(),
+        refetchType: "active",
+        predicate: (query) =>
+          bundleQueryMatchesWord(query, ctx.wordLower, ctx.targetSlugs),
+      });
+    } else if (isError) {
+      void queryClient.invalidateQueries({
+        ...trpcClient.loader.getWordBundle.pathFilter(),
+        refetchType: "none",
+        predicate: (query) =>
+          bundleQueryMatchesWord(query, ctx.wordLower, ctx.targetSlugs),
+      });
+    } else {
+      void queryClient.invalidateQueries({
+        ...trpcClient.loader.getWordBundle.pathFilter(),
+        refetchType: "active",
+        predicate: (query) =>
+          query.state.data === undefined &&
+          bundleQueryMatchesWord(query, ctx.wordLower, ctx.targetSlugs),
+      });
+    }
     void queryClient.invalidateQueries({
       ...trpcClient.loader.searchWords.pathFilter(),
+      refetchType: isConflict ? "active" : "none",
       predicate: (query) => queryHasWordInPages(query, ctx.wordLower),
     });
   }
@@ -479,17 +658,19 @@ function settleProgressAndLists(
 
 export function useWordDoneMutation() {
   const queryClient = useQueryClient();
-  const { syncProgressFromServer } = useProgress();
+  const { syncProgressFromServer, applyLocalProgressDelta } = useProgress();
   const showToast = useShowToast();
 
   return useMutation(
     trpcClient.action.setWordDone.mutationOptions({
       onMutate: async (vars: { wordSlug: string; done: boolean }) => {
-        const { wordLower, targetSlugs } = resolveWordInfo(queryClient, {
-          wordSlug: vars.wordSlug,
-        });
+        const { wordLower, prevMemoryForDelta, targetSlugs, bookSlugs } =
+          resolveWordInfo(queryClient, {
+            wordSlug: vars.wordSlug,
+          });
         if (!wordLower) return undefined;
 
+        beginProgressMutation();
         const seq = nextWordSeq(wordLower);
         await cancelTargetedWordQueries(queryClient, wordLower, targetSlugs);
 
@@ -514,35 +695,66 @@ export function useWordDoneMutation() {
           nowMs,
           true,
         );
+        const appliedDelta = prevMemoryForDelta
+          ? computeProgressDelta(bookSlugs, prevMemoryForDelta, nextMemory, nowMs)
+          : null;
+        if (
+          appliedDelta &&
+          (appliedDelta.doneDelta ||
+            appliedDelta.reviewDelta ||
+            appliedDelta.dueDelta)
+        ) {
+          applyLocalProgressDelta(appliedDelta);
+        }
         return {
           wordLower,
           seq,
           skippedOptimistic: false,
           targetSlugs,
+          bookSlugs,
+          appliedDelta,
+          predictedMemory: nextMemory,
+          prevMemory: prevMemoryForDelta,
+          deltaNowMs: nowMs,
           ...snap,
         };
       },
       onSuccess: (res, _vars, ctx) => {
         if (ctx && ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
+        const nowMs = Date.now();
         applyOptimisticWordState(
           queryClient,
           res.wordLower,
           res.memory,
-          Date.now(),
+          nowMs,
           false,
         );
+        reconcileServerDelta(applyLocalProgressDelta, ctx, res.memory, nowMs);
       },
-      onError: (_err, _vars, ctx) => {
+      onError: (err, _vars, ctx) => {
         if (!ctx || ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
+        if (isConflictError(err)) {
+          showToast("状态已在其他页面更新，正在刷新");
+          return;
+        }
         rollbackOptimisticWordState(queryClient, ctx);
+        if (
+          ctx.appliedDelta &&
+          (ctx.appliedDelta.doneDelta ||
+            ctx.appliedDelta.reviewDelta ||
+            ctx.appliedDelta.dueDelta)
+        ) {
+          applyLocalProgressDelta(negateDelta(ctx.appliedDelta));
+        }
         showToast("保存进度失败，已回滚");
       },
-      onSettled: (_data, _err, _vars, ctx) => {
+      onSettled: (_data, err, _vars, ctx) => {
         settleProgressAndLists(
           queryClient,
           syncProgressFromServer,
           showToast,
           ctx,
+          err,
         );
       },
     }),
@@ -551,7 +763,7 @@ export function useWordDoneMutation() {
 
 export function useWordReviewMutation() {
   const queryClient = useQueryClient();
-  const { syncProgressFromServer } = useProgress();
+  const { syncProgressFromServer, applyLocalProgressDelta } = useProgress();
   const showToast = useShowToast();
 
   return useMutation(
@@ -561,29 +773,41 @@ export function useWordReviewMutation() {
         wordSlug?: string;
         grade: FsrsGrade;
       }) => {
-        const { wordLower, prevMemory, hasAuthoritativeMemory, targetSlugs } =
-          resolveWordInfo(queryClient, {
-            word: vars.word,
-            wordSlug: vars.wordSlug,
-          });
+        const {
+          wordLower,
+          prevMemory,
+          prevMemoryForDelta,
+          hasAuthoritativeMemory,
+          targetSlugs,
+          bookSlugs,
+        } = resolveWordInfo(queryClient, {
+          word: vars.word,
+          wordSlug: vars.wordSlug,
+        });
         if (!wordLower) return undefined;
 
+        beginProgressMutation();
         const seq = nextWordSeq(wordLower);
         await cancelTargetedWordQueries(queryClient, wordLower, targetSlugs);
 
+        const nowMs = Date.now();
         if (!hasAuthoritativeMemory) {
           return {
             wordLower,
             seq,
             skippedOptimistic: true,
             targetSlugs,
+            bookSlugs,
+            appliedDelta: null,
+            predictedMemory: null,
+            prevMemory: prevMemoryForDelta,
+            deltaNowMs: nowMs,
             prevWordRows: [],
             prevSearchRows: [],
             prevBundles: [],
           };
         }
 
-        const nowMs = Date.now();
         const scheduled = scheduleFsrsReview(prevMemory, vars.grade, nowMs);
         const snap = applyOptimisticWordState(
           queryClient,
@@ -592,40 +816,73 @@ export function useWordReviewMutation() {
           nowMs,
           true,
         );
+        const appliedDelta = computeProgressDelta(
+          bookSlugs,
+          prevMemory,
+          scheduled.memory,
+          nowMs,
+        );
+        if (
+          appliedDelta.doneDelta ||
+          appliedDelta.reviewDelta ||
+          appliedDelta.dueDelta
+        ) {
+          applyLocalProgressDelta(appliedDelta);
+        }
         return {
           wordLower,
           seq,
           skippedOptimistic: false,
           targetSlugs,
+          bookSlugs,
+          appliedDelta,
+          predictedMemory: scheduled.memory,
+          prevMemory,
+          deltaNowMs: nowMs,
           ...snap,
         };
       },
       onSuccess: (res, _vars, ctx) => {
         if (ctx && ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
+        const nowMs = Date.now();
         applyOptimisticWordState(
           queryClient,
           res.wordLower,
           res.memory,
-          Date.now(),
+          nowMs,
           false,
         );
+        reconcileServerDelta(applyLocalProgressDelta, ctx, res.memory, nowMs);
         showToast(
           res.graduated
             ? "已毕业并归入已掌握"
             : `已排期：${res.intervalLabel} 后复习`,
         );
       },
-      onError: (_err, _vars, ctx) => {
+      onError: (err, _vars, ctx) => {
         if (!ctx || ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
+        if (isConflictError(err)) {
+          showToast("状态已在其他页面更新，正在刷新");
+          return;
+        }
         rollbackOptimisticWordState(queryClient, ctx);
+        if (
+          ctx.appliedDelta &&
+          (ctx.appliedDelta.doneDelta ||
+            ctx.appliedDelta.reviewDelta ||
+            ctx.appliedDelta.dueDelta)
+        ) {
+          applyLocalProgressDelta(negateDelta(ctx.appliedDelta));
+        }
         showToast("保存复习评分失败，已回滚");
       },
-      onSettled: (_data, _err, _vars, ctx) => {
+      onSettled: (_data, err, _vars, ctx) => {
         settleProgressAndLists(
           queryClient,
           syncProgressFromServer,
           showToast,
           ctx,
+          err,
         );
       },
     }),
