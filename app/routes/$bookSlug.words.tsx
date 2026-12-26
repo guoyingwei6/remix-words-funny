@@ -145,7 +145,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const [revealedFlashSlug, setRevealedFlashSlug] = useState<string | null>(
     null,
   );
-  const [hintedFlashSlug, setHintedFlashSlug] = useState<string | null>(null);
   const [renderNowMs, setRenderNowMs] = useState<number>(serverNowMs);
   const [dueCutoffMs, setDueCutoffMs] = useState<number>(serverNowMs);
 
@@ -182,7 +181,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     setSelectedSlug(first);
     setRevealedSlugs(new Set());
     setRevealedFlashSlug(null);
-    setHintedFlashSlug(null);
     lastAutoPlayedSlugRef.current = "";
     pendingAdvanceRef.current = null;
     setRenderNowMs(Date.now());
@@ -256,8 +254,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const flashRevealed =
     Boolean(effectiveSelectedSlug) &&
     revealedFlashSlug === effectiveSelectedSlug;
-  const flashHinted =
-    Boolean(effectiveSelectedSlug) && hintedFlashSlug === effectiveSelectedSlug;
 
   const bundleQuery = useQuery(
     trpcClient.loader.getWordBundle.queryOptions(
@@ -486,7 +482,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       setSelectedSlug(slug);
       if (resetFlash) {
         setRevealedFlashSlug(null);
-        setHintedFlashSlug(null);
       }
       if (viewMode === "list") {
         window.requestAnimationFrame(() => {
@@ -586,7 +581,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       } else {
         setRevealedFlashSlug(null);
       }
-      setHintedFlashSlug(null);
       if (
         next >= activeItems.length - 3 &&
         activeListQuery.hasNextPage &&
@@ -606,7 +600,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const advanceAfterRemoval = useCallback(
     (item: IWordRow, autoRemoved: boolean, opId: number) => {
       setRevealedFlashSlug(null);
-      setHintedFlashSlug(null);
       const idx = activeItems.findIndex((i) => i.slug === item.slug);
       const canFetchNext =
         idx >= 0 &&
@@ -894,19 +887,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         reviewForItem(selectedItem, grade, true);
         return;
       }
-      if (e.key === "i" || e.key === "I") {
-        if (
-          e.repeat ||
-          viewMode !== "flashcard" ||
-          flashRevealed ||
-          !bundleQuery.data?.atlas?.illustrationUrl
-        ) {
-          return;
-        }
-        e.preventDefault();
-        setHintedFlashSlug(effectiveSelectedSlug);
-        return;
-      }
       if (e.key === " ") {
         if (
           tag === "BUTTON" ||
@@ -955,7 +935,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     effectiveSelectedSlug,
     viewMode,
     flashRevealed,
-    bundleQuery.data?.atlas?.illustrationUrl,
     hideMeaning,
     autoPlay,
     getCachedWordAudioUrl,
@@ -991,7 +970,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden"
+      className="wf-app-shell flex flex-col overflow-hidden"
       style={{ backgroundColor: "var(--bg)", color: "var(--fg)" }}
     >
       {/* Top compact workspace bar */}
@@ -1116,7 +1095,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 onClick={() => {
                   setViewMode("flashcard");
                   setRevealedFlashSlug(null);
-                  setHintedFlashSlug(null);
                 }}
               >
                 闪卡
@@ -1258,8 +1236,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 isFetchNextPageError={activeListQuery.isFetchNextPageError}
                 onRetryNextPage={() => void activeListQuery.fetchNextPage()}
                 revealed={flashRevealed}
-                hinted={flashHinted}
-                onShowHint={() => setHintedFlashSlug(effectiveSelectedSlug)}
                 onReveal={() => setRevealedFlashSlug(effectiveSelectedSlug)}
                 onPrev={() => moveSelection(-1)}
                 onNext={() => moveSelection(1)}
@@ -1442,7 +1418,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                     ))}
                     <div
                       ref={sentinelRef}
-                      className="wf-tabular flex items-center justify-center gap-2 py-5 text-center text-[13px]"
+                      className="wf-tabular flex items-center justify-center gap-2 pt-5 pb-[calc(env(safe-area-inset-bottom)+20px)] text-center text-[13px]"
                       style={{ color: "var(--muted)" }}
                     >
                       {activeListQuery.isFetchingNextPage ? (
@@ -1537,7 +1513,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       {/* High-resolution illustration lightbox */}
       {lightboxImage ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 pb-[calc(env(safe-area-inset-bottom)+16px)]"
           role="dialog"
           aria-modal="true"
           aria-label={`${lightboxImage.word} 插画大图`}

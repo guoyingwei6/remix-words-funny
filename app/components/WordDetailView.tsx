@@ -195,13 +195,13 @@ export function WordDetailView({
           <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 min-[560px]:grid-cols-4">
             <button
               type="button"
-              className="wf-btn wf-grade-again wf-tabular h-9 w-full min-w-0 justify-between px-2.5"
+              className="wf-btn wf-grade-again wf-tabular h-9 w-full min-w-0 justify-center px-2.5 min-[640px]:justify-between"
               aria-label={`忘了，${preview.again}后复习（快捷键 A 或 1）`}
               onClick={() => handleReview("again")}
             >
               <span className="truncate">{`忘了 · ${preview.again}`}</span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -210,13 +210,13 @@ export function WordDetailView({
             </button>
             <button
               type="button"
-              className="wf-btn wf-grade-hard wf-tabular h-9 w-full min-w-0 justify-between px-2.5"
+              className="wf-btn wf-grade-hard wf-tabular h-9 w-full min-w-0 justify-center px-2.5 min-[640px]:justify-between"
               aria-label={`模糊，${preview.hard}后复习（快捷键 S 或 2）`}
               onClick={() => handleReview("hard")}
             >
               <span className="truncate">{`模糊 · ${preview.hard}`}</span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -225,7 +225,7 @@ export function WordDetailView({
             </button>
             <button
               type="button"
-              className="wf-btn wf-grade-good wf-tabular h-9 w-full min-w-0 justify-between px-2.5"
+              className="wf-btn wf-grade-good wf-tabular h-9 w-full min-w-0 justify-center px-2.5 min-[640px]:justify-between"
               aria-label={
                 isDone
                   ? "记得，保持已掌握（快捷键 D 或 3）"
@@ -237,7 +237,7 @@ export function WordDetailView({
                 {`记得 · ${isDone ? "保持" : preview.good}`}
               </span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -246,7 +246,7 @@ export function WordDetailView({
             </button>
             <button
               type="button"
-              className={`wf-btn h-9 w-full min-w-0 justify-between px-2.5 ${isDone ? "wf-btn-primary" : ""}`}
+              className={`wf-btn h-9 w-full min-w-0 justify-center px-2.5 min-[640px]:justify-between ${isDone ? "wf-btn-primary" : ""}`}
               aria-pressed={isDone}
               aria-label={
                 isDone
@@ -265,7 +265,7 @@ export function WordDetailView({
                 <span className="truncate">{isDone ? "已掌握" : "直接掌握"}</span>
               </span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -277,7 +277,7 @@ export function WordDetailView({
         </div>
       </div>
 
-      <article className="mx-auto max-w-[68ch] space-y-6 p-5 min-[960px]:p-7">
+      <article className="mx-auto max-w-[68ch] space-y-6 p-5 pb-[calc(env(safe-area-inset-bottom)+24px)] min-[960px]:p-7">
         <header className="space-y-4">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0 flex-1 space-y-3">

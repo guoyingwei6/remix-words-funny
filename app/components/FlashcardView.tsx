@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
-  Image as ImageIcon,
   Volume2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -35,8 +34,6 @@ export function FlashcardView({
   isFetchNextPageError = false,
   onRetryNextPage,
   revealed,
-  hinted,
-  onShowHint,
   onReveal,
   onPrev,
   onNext,
@@ -55,8 +52,6 @@ export function FlashcardView({
   isFetchNextPageError?: boolean;
   onRetryNextPage?: () => void;
   revealed: boolean;
-  hinted: boolean;
-  onShowHint: () => void;
   onReveal: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -105,7 +100,7 @@ export function FlashcardView({
   const hasNoteBlock = Boolean(atlas?.tip || remember);
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-[700px] flex-col p-5 min-[960px]:p-7">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-[700px] flex-col px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+14px)] min-[640px]:px-5 min-[640px]:py-5 min-[960px]:p-7">
       <div
         className="flex shrink-0 items-center justify-between gap-2 text-[13px]"
         style={{ color: "var(--muted)" }}
@@ -113,7 +108,7 @@ export function FlashcardView({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className="wf-icon-btn h-7 w-7"
+            className="wf-icon-btn h-9 w-9 min-[640px]:h-7 min-[640px]:w-7"
             disabled={index <= 0}
             aria-label="上一个单词"
             onClick={onPrev}
@@ -125,7 +120,7 @@ export function FlashcardView({
           </span>
           <button
             type="button"
-            className="wf-icon-btn h-7 w-7"
+            className="wf-icon-btn h-9 w-9 min-[640px]:h-7 min-[640px]:w-7"
             disabled={index >= total - 1}
             aria-label="下一个单词"
             onClick={onNext}
@@ -143,7 +138,7 @@ export function FlashcardView({
       </div>
 
       <div
-        className="wf-scroll my-3 min-h-0 flex-1 rounded-xl border p-6 min-[960px]:p-7"
+        className="wf-scroll my-3 min-h-0 flex-1 rounded-xl border p-5 min-[960px]:p-7"
         style={{
           backgroundColor: "var(--surface)",
           borderColor: "var(--border)",
@@ -166,27 +161,6 @@ export function FlashcardView({
               usAudioUrl={atlas?.usAudioUrl}
             />
           </div>
-
-          {!revealed && hinted && atlas?.illustrationUrl ? (
-            <button
-              type="button"
-              className="wf-atlas-thumb mt-6 h-[180px] w-[180px] min-[960px]:h-[220px] min-[960px]:w-[220px]"
-              aria-label={`放大查看 ${item.word} 插画提示`}
-              onClick={() =>
-                setLightboxImage({
-                  url: atlas.illustrationUrl!,
-                  word: item.word,
-                })
-              }
-            >
-              <img
-                src={atlas.illustrationUrl}
-                alt={`${item.word} 记忆插画提示`}
-                className="block h-full w-full object-cover"
-                decoding="async"
-              />
-            </button>
-          ) : null}
         </div>
 
         <div
@@ -195,12 +169,17 @@ export function FlashcardView({
         >
           {!revealed ? (
             <div className="flex flex-col items-center gap-2 py-2 text-center">
-              <span className="text-[13px]" style={{ color: "var(--muted)" }}>
-                {hinted
-                  ? "已看图提示，揭晓后建议选「模糊」"
-                  : atlas?.illustrationUrl
-                    ? "按 Space 揭晓，I 看图提示，或直接 A/S/D/F 秒评"
-                    : "按 Space 揭晓，或直接 A/S/D/F 秒评"}
+              <span
+                className="hidden text-[13px] min-[640px]:inline"
+                style={{ color: "var(--muted)" }}
+              >
+                按 Space 揭晓释义，或直接 A/S/D/F 秒评
+              </span>
+              <span
+                className="text-[13px] min-[640px]:hidden"
+                style={{ color: "var(--muted)" }}
+              >
+                点击下方按钮揭晓释义
               </span>
             </div>
           ) : (
@@ -420,10 +399,10 @@ export function FlashcardView({
 
       {/* Bottom action bar */}
       {!revealed ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex shrink-0 items-center justify-between gap-2">
           <button
             type="button"
-            className="wf-btn h-10 px-4"
+            className="wf-btn hidden h-10 px-4 min-[640px]:inline-flex"
             disabled={index <= 0}
             onClick={onPrev}
           >
@@ -431,30 +410,18 @@ export function FlashcardView({
             <span>上一个</span>
           </button>
 
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              className="wf-btn wf-btn-primary h-10 px-5"
-              onClick={onReveal}
-            >
-              <Eye size={16} strokeWidth={1.8} aria-hidden="true" />
-              <span>揭晓释义</span>
-            </button>
-            {atlas?.illustrationUrl && !hinted ? (
-              <button
-                type="button"
-                className="wf-btn h-10 px-4"
-                onClick={onShowHint}
-              >
-                <ImageIcon size={15} strokeWidth={1.8} aria-hidden="true" />
-                <span>看图提示 (I)</span>
-              </button>
-            ) : null}
-          </div>
+          <button
+            type="button"
+            className="wf-btn wf-btn-primary h-11 w-full px-5 min-[640px]:h-10 min-[640px]:w-auto"
+            onClick={onReveal}
+          >
+            <Eye size={16} strokeWidth={1.8} aria-hidden="true" />
+            <span>揭晓释义</span>
+          </button>
 
           <button
             type="button"
-            className="wf-btn h-10 px-4"
+            className="wf-btn hidden h-10 px-4 min-[640px]:inline-flex"
             disabled={index >= total - 1}
             onClick={onNext}
           >
@@ -463,26 +430,18 @@ export function FlashcardView({
           </button>
         </div>
       ) : (
-        <div className="shrink-0 space-y-2">
-          {hinted ? (
-            <p
-              className="m-0 text-center text-[13px]"
-              style={{ color: "var(--warn)" }}
-            >
-              已看图提示，建议选「模糊」
-            </p>
-          ) : null}
+        <div className="shrink-0">
           <div className="grid grid-cols-2 gap-2 min-[640px]:grid-cols-4">
             <button
               type="button"
-              className="wf-btn wf-grade-again wf-tabular h-10 w-full min-w-0 justify-between px-3"
+              className="wf-btn wf-grade-again wf-tabular h-11 w-full min-w-0 justify-center px-3 min-[640px]:h-10 min-[640px]:justify-between"
               onClick={() => onReview("again")}
             >
               <span className="truncate">
                 {showIntervals ? `忘了 · ${preview.again}` : "忘了"}
               </span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -491,14 +450,14 @@ export function FlashcardView({
             </button>
             <button
               type="button"
-              className={`wf-btn wf-tabular h-10 w-full min-w-0 justify-between px-3 ${hinted ? "wf-grade-hard-primary" : "wf-grade-hard"}`}
+              className="wf-btn wf-grade-hard wf-tabular h-11 w-full min-w-0 justify-center px-3 min-[640px]:h-10 min-[640px]:justify-between"
               onClick={() => onReview("hard")}
             >
               <span className="truncate">
                 {showIntervals ? `模糊 · ${preview.hard}` : "模糊"}
               </span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -507,7 +466,7 @@ export function FlashcardView({
             </button>
             <button
               type="button"
-              className={`wf-btn wf-tabular h-10 w-full min-w-0 justify-between px-3 ${!hinted ? "wf-btn-primary" : "wf-grade-good"}`}
+              className="wf-btn wf-btn-primary wf-tabular h-11 w-full min-w-0 justify-center px-3 min-[640px]:h-10 min-[640px]:justify-between"
               onClick={() => onReview("good")}
             >
               <span className="truncate">
@@ -516,7 +475,7 @@ export function FlashcardView({
                   : "记得"}
               </span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >
@@ -525,7 +484,7 @@ export function FlashcardView({
             </button>
             <button
               type="button"
-              className="wf-btn h-10 w-full min-w-0 justify-between px-3"
+              className="wf-btn h-11 w-full min-w-0 justify-center px-3 min-[640px]:h-10 min-[640px]:justify-between"
               aria-pressed={item.isDone}
               onClick={onToggleDoneAndAdvance}
             >
@@ -541,7 +500,7 @@ export function FlashcardView({
                 </span>
               </span>
               <kbd
-                className="shrink-0 text-[13px] font-normal opacity-75"
+                className="hidden shrink-0 text-[13px] font-normal opacity-75 min-[640px]:inline"
                 style={{ fontFamily: "var(--font-sans)" }}
                 aria-hidden="true"
               >

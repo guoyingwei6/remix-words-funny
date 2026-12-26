@@ -44,7 +44,7 @@ export function Layout({ children }: { children: ReactNode }) {
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="description" content="个人英语词汇学习与高效背词工作台。" />
         <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
         <link rel="alternate icon" href="/favicon.ico" />
@@ -182,7 +182,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
 
   return (
     <main
-      className="flex h-screen w-screen items-center justify-center p-6"
+      className="wf-app-shell flex items-center justify-center p-6"
       style={{ backgroundColor: "var(--bg)", color: "var(--fg)" }}
     >
       <div

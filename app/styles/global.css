@@ -170,6 +170,15 @@ html.dark {
 }
 
 @layer components {
+  .wf-app-shell {
+    height: 100vh;
+    height: 100dvh;
+    width: 100%;
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
   .wf-serif {
     font-family: var(--font-serif);
   }
@@ -436,18 +445,6 @@ html.dark {
     color: var(--warn);
     background-color: color-mix(in srgb, var(--warn) 10%, var(--surface));
     border-color: var(--warn);
-  }
-
-  .wf-grade-hard-primary {
-    background-color: var(--warn);
-    border-color: var(--warn);
-    color: var(--accent-fg);
-  }
-
-  .wf-grade-hard-primary:hover:not(:disabled) {
-    background-color: color-mix(in srgb, var(--warn) 88%, var(--fg));
-    border-color: color-mix(in srgb, var(--warn) 88%, var(--fg));
-    color: var(--accent-fg);
   }
 
   .wf-grade-good {

@@ -27,7 +27,6 @@ const SHORTCUTS = [
   { keys: "Space", desc: "播放发音 / 揭晓释义" },
   { keys: "A/S/D · 1/2/3", desc: "忘了 / 模糊 / 记得" },
   { keys: "F / 4 / M", desc: "直接掌握 / 取消" },
-  { keys: "I", desc: "闪卡看图提示" },
   { keys: "H", desc: "切换列表释义遮罩" },
   { keys: "/", desc: "打开并聚焦搜索" },
 ];
@@ -135,7 +134,7 @@ export function StatsModal({
         onClick={() => setOpen(false)}
       />
       <div
-        className="wf-scroll relative z-10 max-h-[calc(100vh-32px)] w-full max-w-[560px] rounded-xl border p-6"
+        className="wf-scroll relative z-10 max-h-[calc(100dvh-32px)] w-full max-w-[560px] rounded-xl border p-4 sm:p-6"
         style={{
           backgroundColor: "var(--surface)",
           borderColor: "var(--border-strong)",

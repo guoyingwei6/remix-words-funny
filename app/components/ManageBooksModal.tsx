@@ -406,7 +406,7 @@ export function ManageBooksModal() {
         </div>
 
         <div
-          className="flex shrink-0 items-center justify-between gap-3 border-t px-4 py-3"
+          className="flex shrink-0 items-center justify-between gap-3 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           style={{
             backgroundColor: "var(--surface)",
             borderColor: "var(--border)",

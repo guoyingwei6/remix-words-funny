@@ -334,7 +334,7 @@ export function BooksDrawer() {
           </div>
         </div>
 
-        <div className="wf-scroll flex-1">
+        <div className="wf-scroll flex-1 pb-[env(safe-area-inset-bottom)]">
           {isSearching ? (
             searchResults.length === 0 ? (
               <div
