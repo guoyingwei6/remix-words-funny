@@ -40,6 +40,7 @@ import {
 import { trpcClient } from "~/common/trpc";
 import {
   ListTabType,
+  type DueScope,
   type FsrsGrade,
   type IWordRow,
   type IWordUndoPayload,
@@ -81,6 +82,8 @@ type UndoRecord = {
   wasSelected: boolean;
   wasFlashRevealed: boolean;
   wasRowRevealed: boolean;
+  wasRoundRemoved: boolean;
+  didAddRoundRemoved: boolean;
   prevHadSessionReviewed: boolean;
   prevSessionReviewedOpId: number | undefined;
   prevHadConfirmedReviewed: boolean;
@@ -197,6 +200,11 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   undoRecordRef.current = undoRecord;
   const [isUndoing, setIsUndoing] = useState(false);
   const isUndoingRef = useRef(false);
+  const [flashRoundRemovedSlugs, setFlashRoundRemovedSlugs] = useState<
+    Set<string>
+  >(() => new Set());
+  const flashRoundRemovedSlugsRef = useRef<Set<string>>(flashRoundRemovedSlugs);
+  flashRoundRemovedSlugsRef.current = flashRoundRemovedSlugs;
 
   const ensureActiveBufferDay = useCallback((now: number) => {
     const todayKey = shanghaiStudyDateKey(now);
@@ -291,6 +299,11 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     pendingAdvanceRef.current = null;
   }, [activeListKey]);
 
+  useEffect(() => {
+    flashRoundRemovedSlugsRef.current = new Set();
+    setFlashRoundRemovedSlugs((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [bookSlug, listTab, effectiveDueScope, isSearching]);
+
   const wordsQuery = useInfiniteQuery(
     trpcClient.loader.getWordsPage.infiniteQueryOptions(
       {
@@ -350,6 +363,31 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const flashRevealed =
     Boolean(effectiveSelectedSlug) &&
     revealedFlashSlug === effectiveSelectedSlug;
+
+  const liveTabTotal =
+    listTab === ListTabType.ALL
+      ? wordsCount
+      : listTab === ListTabType.DONE
+        ? doneCount
+        : listTab === ListTabType.DUE
+          ? dueScope === "all"
+            ? totalDue
+            : dueCount
+          : undoneCount;
+  const removedInRound = isSearching ? 0 : flashRoundRemovedSlugs.size;
+  const flashDisplayTotal = isSearching
+    ? activeItems.length
+    : Math.max(
+        removedInRound + activeItems.length,
+        removedInRound + liveTabTotal,
+      );
+  const flashDisplayPosition =
+    flashDisplayTotal > 0
+      ? Math.min(
+          flashDisplayTotal,
+          removedInRound + Math.max(0, selectedIndex) + 1,
+        )
+      : 0;
 
   const bundleQuery = useQuery(
     trpcClient.loader.getWordBundle.queryOptions(
@@ -685,6 +723,26 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       markStudyActivity();
       pendingAdvanceRef.current = null;
       const cur = selectedIndex >= 0 ? selectedIndex : 0;
+      if (
+        delta > 0 &&
+        cur === activeItems.length - 1 &&
+        activeListQuery.hasNextPage &&
+        !activeListQuery.isFetchNextPageError
+      ) {
+        pendingAdvanceRef.current = {
+          opId: ++opIdRef.current,
+          listKey: activeListKey,
+          fromSlug: activeItems[cur].slug,
+          mode: "keep",
+          preSlugs: new Set(activeItems.map((i) => i.slug)),
+          fallbackSlug: null,
+          readyToFetch: true,
+          fetchAttempts: 0,
+          fetchInFlight: false,
+        };
+        setPendingAdvanceTick((n) => n + 1);
+        return;
+      }
       const next = Math.max(0, Math.min(activeItems.length - 1, cur + delta));
       const target = activeItems[next];
       if (!target) return;
@@ -713,6 +771,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     },
     [
       activeItems,
+      activeListKey,
       selectedIndex,
       activeListQuery,
       setSelectedSlug,
@@ -794,6 +853,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       const wasSelected = item.slug === effectiveSelectedSlug;
       const wasFlashRevealed = revealedFlashSlug === item.slug;
       const wasRowRevealed = revealedSlugs.has(item.slug);
+      const wasRoundRemoved = flashRoundRemovedSlugsRef.current.has(item.slug);
       const prevHadSessionReviewed = sessionReviewedSlugsRef.current.has(
         item.slug,
       );
@@ -812,6 +872,18 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         ((listTab === ListTabType.UNDONE && nextDone) ||
           (listTab === ListTabType.DONE && !nextDone) ||
           listTab === ListTabType.DUE);
+      const didAddRoundRemoved = autoRemoved && !wasRoundRemoved;
+      if (didAddRoundRemoved) {
+        const nextRef = new Set(flashRoundRemovedSlugsRef.current);
+        nextRef.add(item.slug);
+        flashRoundRemovedSlugsRef.current = nextRef;
+        setFlashRoundRemovedSlugs((prev) => {
+          if (prev.has(item.slug)) return prev;
+          const next = new Set(prev);
+          next.add(item.slug);
+          return next;
+        });
+      }
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
@@ -840,6 +912,17 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           return res.undo ?? null;
         })
         .catch(() => {
+          if (didAddRoundRemoved) {
+            const nextRef = new Set(flashRoundRemovedSlugsRef.current);
+            nextRef.delete(item.slug);
+            flashRoundRemovedSlugsRef.current = nextRef;
+            setFlashRoundRemovedSlugs((prev) => {
+              if (!prev.has(item.slug)) return prev;
+              const next = new Set(prev);
+              next.delete(item.slug);
+              return next;
+            });
+          }
           if (durationSec > 0) {
             const now = Date.now();
             if (durationDate === shanghaiStudyDateKey(now)) {
@@ -874,6 +957,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         wasSelected,
         wasFlashRevealed,
         wasRowRevealed,
+        wasRoundRemoved,
+        didAddRoundRemoved,
         prevHadSessionReviewed,
         prevSessionReviewedOpId,
         prevHadConfirmedReviewed,
@@ -891,6 +976,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       effectiveSelectedSlug,
       revealedFlashSlug,
       revealedSlugs,
+      flashRoundRemovedSlugs,
       advanceAfterRemoval,
       setWordDoneAsync,
       takeActiveDurationSec,
@@ -907,6 +993,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       const wasSelected = item.slug === effectiveSelectedSlug;
       const wasFlashRevealed = revealedFlashSlug === item.slug;
       const wasRowRevealed = revealedSlugs.has(item.slug);
+      const wasRoundRemoved = flashRoundRemovedSlugsRef.current.has(item.slug);
       const prevHadSessionReviewed = sessionReviewedSlugsRef.current.has(
         item.slug,
       );
@@ -922,6 +1009,18 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         (listTab === ListTabType.UNDONE ||
           listTab === ListTabType.DUE ||
           (listTab === ListTabType.DONE && grade !== "good"));
+      const didAddRoundRemoved = autoRemoved && !wasRoundRemoved;
+      if (didAddRoundRemoved) {
+        const nextRef = new Set(flashRoundRemovedSlugsRef.current);
+        nextRef.add(item.slug);
+        flashRoundRemovedSlugsRef.current = nextRef;
+        setFlashRoundRemovedSlugs((prev) => {
+          if (prev.has(item.slug)) return prev;
+          const next = new Set(prev);
+          next.add(item.slug);
+          return next;
+        });
+      }
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
@@ -956,6 +1055,17 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           return res.undo ?? null;
         })
         .catch(() => {
+          if (didAddRoundRemoved) {
+            const nextRef = new Set(flashRoundRemovedSlugsRef.current);
+            nextRef.delete(item.slug);
+            flashRoundRemovedSlugsRef.current = nextRef;
+            setFlashRoundRemovedSlugs((prev) => {
+              if (!prev.has(item.slug)) return prev;
+              const next = new Set(prev);
+              next.delete(item.slug);
+              return next;
+            });
+          }
           if (durationSec > 0) {
             const now = Date.now();
             if (durationDate === shanghaiStudyDateKey(now)) {
@@ -990,6 +1100,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         wasSelected,
         wasFlashRevealed,
         wasRowRevealed,
+        wasRoundRemoved,
+        didAddRoundRemoved,
         prevHadSessionReviewed,
         prevSessionReviewedOpId,
         prevHadConfirmedReviewed,
@@ -1007,6 +1119,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       effectiveSelectedSlug,
       revealedFlashSlug,
       revealedSlugs,
+      flashRoundRemovedSlugs,
       advanceAfterRemoval,
       reviewWordAsync,
       takeActiveDurationSec,
@@ -1071,6 +1184,17 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     };
 
     const restoreUiFocusAndReveal = () => {
+      if (record.didAddRoundRemoved && !record.wasRoundRemoved) {
+        const nextRef = new Set(flashRoundRemovedSlugsRef.current);
+        nextRef.delete(record.item.slug);
+        flashRoundRemovedSlugsRef.current = nextRef;
+        setFlashRoundRemovedSlugs((prev) => {
+          if (!prev.has(record.item.slug)) return prev;
+          const next = new Set(prev);
+          next.delete(record.item.slug);
+          return next;
+        });
+      }
       setRevealedSlugs((prev) => {
         const has = prev.has(record.item.slug);
         if (has === record.wasRowRevealed) return prev;
@@ -1136,9 +1260,22 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           undoRecordRef.current = null;
         }
         setUndoRecord((cur) => (cur?.opId === record.opId ? null : cur));
-      } else if (record.didMarkReviewed) {
-        sessionReviewedSlugsRef.current.set(record.item.slug, record.opId);
-        confirmedReviewedSlugsRef.current.add(record.item.slug);
+      } else {
+        if (record.didAddRoundRemoved && !record.wasRoundRemoved) {
+          const nextRef = new Set(flashRoundRemovedSlugsRef.current);
+          nextRef.add(record.item.slug);
+          flashRoundRemovedSlugsRef.current = nextRef;
+          setFlashRoundRemovedSlugs((prev) => {
+            if (prev.has(record.item.slug)) return prev;
+            const next = new Set(prev);
+            next.add(record.item.slug);
+            return next;
+          });
+        }
+        if (record.didMarkReviewed) {
+          sessionReviewedSlugsRef.current.set(record.item.slug, record.opId);
+          confirmedReviewedSlugsRef.current.add(record.item.slug);
+        }
       }
     } finally {
       inFlightWordsRef.current.delete(wordKey);
@@ -1188,6 +1325,30 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       });
     },
     [markStudyActivity],
+  );
+
+  const handleSelectTab = useCallback(
+    (tab: ListTabType) => {
+      markStudyActivity();
+      if (tab === ListTabType.DUE && listTab !== ListTabType.DUE) {
+        setDueCutoffMs(Date.now());
+      }
+      setRevealedFlashSlug(null);
+      setListTab(tab);
+    },
+    [listTab, markStudyActivity, setListTab],
+  );
+
+  const handleSelectDueScope = useCallback(
+    (scope: DueScope) => {
+      markStudyActivity();
+      if (dueScope !== scope) {
+        setDueCutoffMs(Date.now());
+      }
+      setRevealedFlashSlug(null);
+      setDueScope(scope);
+    },
+    [dueScope, markStudyActivity, setDueScope],
   );
 
   // Focus search bar when opened
@@ -1483,6 +1644,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                   setSearchInput("");
                   setIsSearchOpen(false);
                   setDueCutoffMs(Date.now());
+                  setRevealedFlashSlug(null);
                   setListTab(ListTabType.DUE);
                   setDueScope("all");
                 }}
@@ -1631,55 +1793,170 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         ) : null}
       </header>
 
+      {/* Global status filter bar shared across List and Flashcard modes */}
+      <div
+        className="shrink-0 border-b px-2.5 py-2 min-[640px]:px-3 min-[960px]:px-5"
+        style={{
+          backgroundColor: "var(--surface)",
+          borderColor: "var(--border)",
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {!isSearching ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="wf-segmented"
+                  role="tablist"
+                  aria-label="单词状态筛选"
+                >
+                  {(
+                    [
+                      [ListTabType.ALL, "全部"],
+                      [ListTabType.UNDONE, "未学"],
+                      [ListTabType.DUE, "待复习"],
+                      [ListTabType.DONE, "已掌握"],
+                    ] as const
+                  ).map(([tab, label]) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={listTab === tab}
+                      onClick={() => handleSelectTab(tab)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {listTab === ListTabType.DUE ? (
+                  <div
+                    className="wf-segmented wf-tabular"
+                    role="group"
+                    aria-label="待复习范围"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={dueScope === "book"}
+                      onClick={() => handleSelectDueScope("book")}
+                    >
+                      {`当前词书 (${dueCount})`}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={dueScope === "all"}
+                      onClick={() => handleSelectDueScope("all")}
+                    >
+                      {`全库 (${totalDue})`}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {Boolean(undoRecord) &&
+                ((viewMode === "list" && !isDesktop) ||
+                  (viewMode === "flashcard" && !selectedItem)) ? (
+                  <button
+                    type="button"
+                    className="wf-icon-btn h-7 w-7 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40"
+                    disabled={isUndoing}
+                    title="撤销上一步 (Z)"
+                    aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+                    onClick={() => void handleUndo()}
+                  >
+                    <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                ) : null}
+                <span
+                  className="wf-tabular text-[13px] whitespace-nowrap"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {activeTabCountLabel}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <span
+                className="min-w-0 truncate text-[13px]"
+                style={{ color: "var(--muted)" }}
+              >
+                {searchScope === "book" ? "当前词书检索" : "全库检索"}「
+                {searchWord}」
+              </span>
+              <div className="flex items-center gap-1.5">
+                {Boolean(undoRecord) &&
+                ((viewMode === "list" && !isDesktop) ||
+                  (viewMode === "flashcard" && !selectedItem)) ? (
+                  <button
+                    type="button"
+                    className="wf-icon-btn h-7 w-7 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40"
+                    disabled={isUndoing}
+                    title="撤销上一步 (Z)"
+                    aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+                    onClick={() => void handleUndo()}
+                  >
+                    <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                ) : null}
+                <span
+                  className="wf-tabular text-[13px] whitespace-nowrap"
+                  style={{ color: "var(--muted)" }}
+                >
+                  已显示 {activeItems.length} 条
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
       {/* Main workspace: two-pane at >= 960px, single-pane + bottom drawer below 960px */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {viewMode === "flashcard" ? (
           <section className="h-full w-full overflow-hidden">
-            {activeItems.length === 0 && activeListQuery.isError ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-                <p className="text-[15px]" style={{ color: "var(--muted)" }}>
-                  {isSearching ? "搜索失败，请重试" : "加载单词列表失败"}
-                </p>
-                <button
-                  type="button"
-                  className="wf-btn"
-                  onClick={() => void activeListQuery.refetch()}
-                >
-                  重试
-                </button>
-              </div>
-            ) : (
-              <FlashcardView
-                item={selectedItem}
-                bundle={bundleQuery.data}
-                isBundleLoading={bundleQuery.isFetching}
-                isBundleError={bundleQuery.isError}
-                nowMs={renderNowMs}
-                preferredAccent={autoPlay === "us" ? "us" : "uk"}
-                onRetryBundle={() => void bundleQuery.refetch()}
-                index={Math.max(0, selectedIndex)}
-                total={activeItems.length}
-                hasNextPage={activeListQuery.hasNextPage}
-                isFetchNextPageError={activeListQuery.isFetchNextPageError}
-                onRetryNextPage={() => void activeListQuery.fetchNextPage()}
-                revealed={flashRevealed}
-                onReveal={() => {
-                  markStudyActivity();
-                  setRevealedFlashSlug(effectiveSelectedSlug);
-                }}
-                onPrev={() => moveSelection(-1)}
-                onNext={() => moveSelection(1)}
-                onReview={(grade) => {
-                  if (selectedItem) reviewForItem(selectedItem, grade, true);
-                }}
-                onToggleDoneAndAdvance={() => {
-                  if (selectedItem) toggleDoneForItem(selectedItem, true);
-                }}
-                canUndo={Boolean(undoRecord)}
-                isUndoing={isUndoing}
-                onUndo={() => void handleUndo()}
-              />
-            )}
+            <FlashcardView
+              item={selectedItem}
+              bundle={bundleQuery.data}
+              isBundleLoading={bundleQuery.isFetching}
+              isBundleError={bundleQuery.isError}
+              nowMs={renderNowMs}
+              preferredAccent={autoPlay === "us" ? "us" : "uk"}
+              onRetryBundle={() => void bundleQuery.refetch()}
+              index={Math.max(0, selectedIndex)}
+              total={activeItems.length}
+              hasNextPage={activeListQuery.hasNextPage}
+              isFetchNextPageError={activeListQuery.isFetchNextPageError}
+              onRetryNextPage={() => void activeListQuery.fetchNextPage()}
+              revealed={flashRevealed}
+              onReveal={() => {
+                markStudyActivity();
+                setRevealedFlashSlug(effectiveSelectedSlug);
+              }}
+              onPrev={() => moveSelection(-1)}
+              onNext={() => moveSelection(1)}
+              onReview={(grade) => {
+                if (selectedItem) reviewForItem(selectedItem, grade, true);
+              }}
+              onToggleDoneAndAdvance={() => {
+                if (selectedItem) toggleDoneForItem(selectedItem, true);
+              }}
+              canUndo={Boolean(undoRecord)}
+              isUndoing={isUndoing}
+              onUndo={() => void handleUndo()}
+              displayPosition={flashDisplayPosition}
+              displayTotal={flashDisplayTotal}
+              listTab={listTab}
+              dueScope={dueScope}
+              dueCount={dueCount}
+              totalDue={totalDue}
+              onSwitchToAllDue={() => handleSelectDueScope("all")}
+              isSearching={isSearching}
+              showBookName={showBookNameInRow}
+              isListFetching={activeListQuery.isFetching}
+              isListError={activeListQuery.isError}
+              onRetryList={() => void activeListQuery.refetch()}
+            />
           </section>
         ) : (
           <>
@@ -1690,125 +1967,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 borderColor: "var(--border)",
               }}
             >
-              {!isSearching ? (
-                <>
-                  <div
-                    className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2"
-                    style={{ borderColor: "var(--border)" }}
-                  >
-                    <div
-                      className="wf-segmented"
-                      role="tablist"
-                      aria-label="单词状态筛选"
-                    >
-                      {(
-                        [
-                          [ListTabType.ALL, "全部"],
-                          [ListTabType.UNDONE, "未学"],
-                          [ListTabType.DUE, "待复习"],
-                          [ListTabType.DONE, "已掌握"],
-                        ] as const
-                      ).map(([tab, label]) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          role="tab"
-                          aria-selected={listTab === tab}
-                          onClick={() => {
-                            if (
-                              tab === ListTabType.DUE &&
-                              listTab !== ListTabType.DUE
-                            ) {
-                              setDueCutoffMs(Date.now());
-                            }
-                            setListTab(tab);
-                          }}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {undoRecord ? (
-                        <button
-                          type="button"
-                          className="wf-icon-btn h-7 w-7 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40 min-[960px]:hidden"
-                          disabled={isUndoing}
-                          title="撤销上一步 (Z)"
-                          aria-label="撤销上一步操作"
-                          onClick={() => void handleUndo()}
-                        >
-                          <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
-                        </button>
-                      ) : null}
-                      <span
-                        className="wf-tabular text-[13px] whitespace-nowrap"
-                        style={{ color: "var(--muted)" }}
-                      >
-                        {activeTabCountLabel}
-                      </span>
-                    </div>
-                  </div>
-
-                  {listTab === ListTabType.DUE ? (
-                    <div
-                      className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2"
-                      style={{
-                        borderColor: "var(--border)",
-                        backgroundColor: "var(--bg)",
-                      }}
-                    >
-                      <span
-                        className="text-[13px]"
-                        style={{ color: "var(--muted)" }}
-                      >
-                        复习范围
-                      </span>
-                      <div
-                        className="wf-segmented wf-tabular"
-                        role="group"
-                        aria-label="待复习范围"
-                      >
-                        <button
-                          type="button"
-                          aria-pressed={dueScope === "book"}
-                          onClick={() => {
-                            if (dueScope !== "book") setDueCutoffMs(Date.now());
-                            setDueScope("book");
-                          }}
-                        >
-                          {`当前词书 (${dueCount})`}
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={dueScope === "all"}
-                          onClick={() => {
-                            if (dueScope !== "all") setDueCutoffMs(Date.now());
-                            setDueScope("all");
-                          }}
-                        >
-                          {`全库 (${totalDue})`}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <div
-                  className="flex shrink-0 items-center justify-between border-b px-4 py-2.5 text-[13px]"
-                  style={{
-                    borderColor: "var(--border)",
-                    color: "var(--muted)",
-                  }}
-                >
-                  <span>
-                    {searchScope === "book" ? "当前词书检索" : "全库检索"}「
-                    {searchWord}」
-                  </span>
-                  <span className="wf-tabular">已显示 {activeItems.length} 条</span>
-                </div>
-              )}
-
               <div className="wf-scroll flex-1">
                 {activeItems.length === 0 ? (
                   activeListQuery.isError ? (

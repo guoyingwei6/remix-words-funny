@@ -19,7 +19,13 @@ import {
   previewFsrsIntervals,
 } from "~/common/fsrs";
 import { lightboxImageAtom } from "~/common/store";
-import type { FsrsGrade, IWordBundle, IWordRow } from "~/common/types";
+import {
+  ListTabType,
+  type DueScope,
+  type FsrsGrade,
+  type IWordBundle,
+  type IWordRow,
+} from "~/common/types";
 import { AudioControls } from "./AudioControls";
 import { LinkWord } from "./LinkWord";
 
@@ -33,6 +39,18 @@ export function FlashcardView({
   onRetryBundle,
   index,
   total,
+  displayPosition,
+  displayTotal,
+  listTab,
+  dueScope,
+  dueCount,
+  totalDue,
+  onSwitchToAllDue,
+  isSearching,
+  showBookName = false,
+  isListFetching,
+  isListError,
+  onRetryList,
   hasNextPage = false,
   isFetchNextPageError = false,
   onRetryNextPage,
@@ -55,6 +73,18 @@ export function FlashcardView({
   onRetryBundle?: () => void;
   index: number;
   total: number;
+  displayPosition: number;
+  displayTotal: number;
+  listTab: ListTabType;
+  dueScope: DueScope;
+  dueCount: number;
+  totalDue: number;
+  onSwitchToAllDue: () => void;
+  isSearching: boolean;
+  showBookName?: boolean;
+  isListFetching: boolean;
+  isListError: boolean;
+  onRetryList: () => void;
   hasNextPage?: boolean;
   isFetchNextPageError?: boolean;
   onRetryNextPage?: () => void;
@@ -81,11 +111,62 @@ export function FlashcardView({
 
   if (!item) {
     return (
-      <div
-        className="flex h-full items-center justify-center p-8 text-[15px]"
-        style={{ color: "var(--muted)" }}
-      >
-        当前列表没有可背诵的单词
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[700px] flex-col px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+14px)] min-[640px]:px-5 min-[640px]:py-5 min-[960px]:p-7">
+        <div
+          className="my-1 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-xl border p-6 text-center"
+          style={{
+            backgroundColor: "var(--surface)",
+            borderColor: "var(--border)",
+          }}
+        >
+          {isListError ? (
+            <>
+              <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+                {isSearching ? "搜索失败，请重试" : "加载单词列表失败"}
+              </p>
+              <button type="button" className="wf-btn" onClick={onRetryList}>
+                重试
+              </button>
+            </>
+          ) : isListFetching ? (
+            <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+              正在查询...
+            </p>
+          ) : isSearching ? (
+            <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+              未找到匹配的单词或释义
+            </p>
+          ) : listTab === ListTabType.DUE ? (
+            <>
+              <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+                {dueScope === "all"
+                  ? "全库暂时没有待复习的单词"
+                  : "当前词书暂时没有待复习的单词"}
+              </p>
+              {dueScope === "book" && dueCount === 0 && totalDue > 0 ? (
+                <button
+                  type="button"
+                  className="wf-btn wf-tabular"
+                  onClick={onSwitchToAllDue}
+                >
+                  {`查看全库待复习 (${totalDue} 词)`}
+                </button>
+              ) : null}
+            </>
+          ) : listTab === ListTabType.DONE ? (
+            <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+              还没有已掌握的单词
+            </p>
+          ) : listTab === ListTabType.UNDONE ? (
+            <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+              当前词书已全部学完或加入复习
+            </p>
+          ) : (
+            <p className="text-[15px]" style={{ color: "var(--muted)" }}>
+              当前列表为空
+            </p>
+          )}
+        </div>
       </div>
     );
   }
@@ -116,7 +197,7 @@ export function FlashcardView({
         className="flex shrink-0 items-center justify-between gap-2 text-[13px]"
         style={{ color: "var(--muted)" }}
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             className="wf-icon-btn h-9 w-9 min-[640px]:h-7 min-[640px]:w-7"
@@ -127,12 +208,14 @@ export function FlashcardView({
             <ChevronLeft size={16} strokeWidth={1.7} aria-hidden="true" />
           </button>
           <span className="wf-tabular">
-            第 {index + 1} / {total} 词
+            {isSearching
+              ? `第 ${index + 1} / ${total} 条`
+              : `第 ${displayPosition} / ${displayTotal} 词`}
           </span>
           <button
             type="button"
             className="wf-icon-btn h-9 w-9 min-[640px]:h-7 min-[640px]:w-7"
-            disabled={index >= total - 1}
+            disabled={index >= total - 1 && !hasNextPage}
             aria-label="下一个单词"
             onClick={onNext}
           >
@@ -140,9 +223,22 @@ export function FlashcardView({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {showBookName && item.bookName ? (
+            <>
+              <span
+                className="max-w-[140px] truncate min-[640px]:max-w-[220px]"
+                style={{ color: "var(--muted)" }}
+              >
+                {item.bookName}
+              </span>
+              <span aria-hidden="true" style={{ color: "var(--muted)" }}>
+                ·
+              </span>
+            </>
+          ) : null}
           <span
-            className="wf-tabular"
+            className="wf-tabular shrink-0"
             style={{ color: isDueNow ? "var(--accent)" : "var(--muted)" }}
           >
             {statusText}
@@ -477,7 +573,7 @@ export function FlashcardView({
           <button
             type="button"
             className="wf-btn hidden h-10 px-4 min-[640px]:inline-flex"
-            disabled={index >= total - 1}
+            disabled={index >= total - 1 && !hasNextPage}
             onClick={onNext}
           >
             <span>下一个</span>
