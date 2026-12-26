@@ -6,7 +6,11 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
-import { EMPTY_WORD_MEMORY, scheduleFsrsReview } from "~/common/fsrs";
+import {
+  EMPTY_WORD_MEMORY,
+  nextStudyDayStartMs,
+  scheduleFsrsReview,
+} from "~/common/fsrs";
 import { useProgress, type ProgressDelta } from "~/common/progressContext";
 import { toastMessageAtom } from "~/common/store";
 import { trpcClient } from "~/common/trpc";
@@ -678,7 +682,7 @@ export function useWordDoneMutation() {
         const nextMemory: IWordMemorySnapshot = vars.done
           ? {
               status: "mastered",
-              dueAt: nowMs + 30 * 86_400_000,
+              dueAt: nextStudyDayStartMs(nowMs, 30),
               stability: 30,
               difficulty: 5,
               reps: 1,

@@ -4,6 +4,7 @@ export type AudioState = {
   word: string | null;
   accent: Accent | null;
   activeUrl: string | null;
+  activeSentenceKey: string | null;
   playing: boolean;
 };
 
@@ -13,14 +14,17 @@ const IDLE_STATE: AudioState = {
   word: null,
   accent: null,
   activeUrl: null,
+  activeSentenceKey: null,
   playing: false,
 };
 
 let sharedAudio: HTMLAudioElement | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 let currentState: AudioState = IDLE_STATE;
 let playToken = 0;
 let currentTargetUrl = "";
 let currentFallbackUrl: string | null = null;
+let currentSpeechFallback: ((token: number) => void) | null = null;
 const listeners = new Set<Listener>();
 const MAX_PRELOADED_AUDIO = 64;
 const MAX_PRELOADED_IMAGES = 128;
@@ -29,6 +33,71 @@ const preloadedImageUrls = new Set<string>();
 
 function emit() {
   for (const fn of listeners) fn(currentState);
+}
+
+function cancelSpeechSynthesis() {
+  activeUtterance = null;
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+function speakWithSynthesis(
+  expectedToken: number,
+  key: string,
+  text: string,
+  accent: Accent,
+): void {
+  sharedAudio?.pause();
+  currentFallbackUrl = null;
+  currentSpeechFallback = null;
+  currentTargetUrl = "";
+  cancelSpeechSynthesis();
+
+  if (
+    typeof window === "undefined" ||
+    !("speechSynthesis" in window) ||
+    typeof SpeechSynthesisUtterance === "undefined"
+  ) {
+    if (expectedToken === playToken) {
+      currentState = IDLE_STATE;
+      emit();
+    }
+    return;
+  }
+
+  const utterance = new SpeechSynthesisUtterance(text);
+  const targetLang = accent === "uk" ? "en-GB" : "en-US";
+  utterance.lang = targetLang;
+  utterance.rate = 0.95;
+
+  const voices = window.speechSynthesis
+    .getVoices()
+    .filter((v) => v.lang.replace("_", "-").toLowerCase() === targetLang.toLowerCase());
+  const preferredVoice =
+    voices.find((v) => /premium|enhanced|natural|google|siri/i.test(v.name)) ??
+    voices[0];
+  if (preferredVoice) utterance.voice = preferredVoice;
+
+  activeUtterance = utterance;
+  currentState = {
+    word: null,
+    accent: null,
+    activeUrl: null,
+    activeSentenceKey: key,
+    playing: true,
+  };
+  emit();
+
+  const finish = () => {
+    if (expectedToken !== playToken) return;
+    activeUtterance = null;
+    currentState = IDLE_STATE;
+    emit();
+  };
+  utterance.onend = finish;
+  utterance.onerror = finish;
+  window.speechSynthesis.speak(utterance);
 }
 
 function tryFallback(audio: HTMLAudioElement): boolean {
@@ -51,23 +120,34 @@ function getAudio(): HTMLAudioElement {
     sharedAudio = new Audio();
     sharedAudio.preload = "none";
     sharedAudio.addEventListener("ended", () => {
+      if (activeUtterance !== null) return;
       if (currentTargetUrl && sharedAudio?.src !== currentTargetUrl) return;
       currentState = { ...currentState, playing: false };
       emit();
     });
     sharedAudio.addEventListener("pause", () => {
+      if (activeUtterance !== null) return;
       if (!sharedAudio?.paused) return;
       if (currentTargetUrl && sharedAudio.src !== currentTargetUrl) return;
       currentState = { ...currentState, playing: false };
       emit();
     });
     sharedAudio.addEventListener("error", () => {
+      if (activeUtterance !== null) return;
       if (currentTargetUrl && sharedAudio?.src !== currentTargetUrl) return;
       if (sharedAudio && tryFallback(sharedAudio)) return;
+      if (currentSpeechFallback) {
+        const cb = currentSpeechFallback;
+        currentSpeechFallback = null;
+        const nextToken = ++playToken;
+        cb(nextToken);
+        return;
+      }
       currentState = IDLE_STATE;
       emit();
     });
     sharedAudio.addEventListener("playing", () => {
+      if (activeUtterance !== null) return;
       if (sharedAudio?.paused) return;
       if (currentTargetUrl && sharedAudio?.src !== currentTargetUrl) return;
       currentState = { ...currentState, playing: true };
@@ -93,6 +173,7 @@ export function playWordAudio(
   const fallbackUrl = preferred && preferred !== youdaoUrl ? youdaoUrl : null;
 
   if (
+    currentState.activeSentenceKey === null &&
     currentState.activeUrl === null &&
     currentState.word === clean &&
     currentState.accent === accent &&
@@ -100,16 +181,26 @@ export function playWordAudio(
   ) {
     ++playToken;
     currentFallbackUrl = null;
+    currentSpeechFallback = null;
+    cancelSpeechSynthesis();
     audio.pause();
     return;
   }
 
   const token = ++playToken;
   currentFallbackUrl = fallbackUrl;
+  currentSpeechFallback = null;
+  cancelSpeechSynthesis();
   currentTargetUrl = new URL(targetUrl, window.location.href).href;
   audio.pause();
   audio.src = targetUrl;
-  currentState = { word: clean, accent, activeUrl: null, playing: true };
+  currentState = {
+    word: clean,
+    accent,
+    activeUrl: null,
+    activeSentenceKey: null,
+    playing: true,
+  };
   emit();
   void audio.play().catch((err: unknown) => {
     if (token !== playToken) return;
@@ -125,19 +216,48 @@ export function playWordAudio(
   });
 }
 
-export function playCustomAudioUrl(url: string): void {
+export function playSentenceAudio({
+  key,
+  text,
+  audioUrl,
+  accent = "uk",
+}: {
+  key: string;
+  text: string;
+  audioUrl?: string | null;
+  accent?: Accent;
+}): void {
   if (typeof window === "undefined") return;
-  const targetUrl = url.trim();
-  if (!targetUrl) return;
-  const audio = getAudio();
+  const cleanText = text.trim();
+  const targetUrl = audioUrl?.trim() || "";
+  if (!cleanText && !targetUrl) return;
 
-  if (currentState.activeUrl === targetUrl && !audio.paused) {
-    audio.pause();
+  if (currentState.playing && currentState.activeSentenceKey === key) {
+    ++playToken;
+    currentFallbackUrl = null;
+    currentSpeechFallback = null;
+    sharedAudio?.pause();
+    cancelSpeechSynthesis();
+    currentState = IDLE_STATE;
+    emit();
     return;
   }
 
   const token = ++playToken;
   currentFallbackUrl = null;
+  if (!targetUrl) {
+    speakWithSynthesis(token, key, cleanText, accent);
+    return;
+  }
+
+  const audio = getAudio();
+  cancelSpeechSynthesis();
+  currentSpeechFallback = cleanText
+    ? (expectedToken: number) => {
+        if (expectedToken !== playToken) return;
+        speakWithSynthesis(expectedToken, key, cleanText, accent);
+      }
+    : null;
   currentTargetUrl = new URL(targetUrl, window.location.href).href;
   audio.pause();
   audio.src = targetUrl;
@@ -145,14 +265,42 @@ export function playCustomAudioUrl(url: string): void {
     word: null,
     accent: null,
     activeUrl: targetUrl,
+    activeSentenceKey: key,
     playing: true,
   };
   emit();
-  void audio.play().catch(() => {
+  void audio.play().catch((err: unknown) => {
     if (token !== playToken) return;
+    const errName =
+      err && typeof err === "object" && "name" in err
+        ? String((err as { name?: unknown }).name)
+        : "";
+    if (
+      errName !== "AbortError" &&
+      errName !== "NotAllowedError" &&
+      currentSpeechFallback
+    ) {
+      const cb = currentSpeechFallback;
+      currentSpeechFallback = null;
+      const nextToken = ++playToken;
+      cb(nextToken);
+      return;
+    }
+    currentSpeechFallback = null;
     currentState = IDLE_STATE;
     emit();
   });
+}
+
+export function stopSentenceAudio(): void {
+  if (currentState.activeSentenceKey === null) return;
+  ++playToken;
+  currentFallbackUrl = null;
+  currentSpeechFallback = null;
+  sharedAudio?.pause();
+  cancelSpeechSynthesis();
+  currentState = IDLE_STATE;
+  emit();
 }
 
 export function preloadAudioUrl(url: string | null | undefined): void {

@@ -3,8 +3,9 @@ import { Check, Volume2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { href, Link } from "react-router";
 import {
-  playCustomAudioUrl,
+  playSentenceAudio,
   subscribeAudio,
+  type Accent,
   type AudioState,
 } from "~/common/audio";
 import {
@@ -30,6 +31,7 @@ export function WordDetailView({
   isLoading,
   isError = false,
   nowMs,
+  preferredAccent = "uk",
   onRetry,
   onReview,
   onToggleDone,
@@ -39,6 +41,7 @@ export function WordDetailView({
   isLoading: boolean;
   isError?: boolean;
   nowMs?: number;
+  preferredAccent?: Accent;
   onRetry?: () => void;
   onReview?: (grade: FsrsGrade) => void;
   onToggleDone?: () => void;
@@ -55,6 +58,7 @@ export function WordDetailView({
     word: null,
     accent: null,
     activeUrl: null,
+    activeSentenceKey: null,
     playing: false,
   });
 
@@ -468,80 +472,119 @@ export function WordDetailView({
           </h3>
           <ul className="space-y-3.5">
             {atlasExamples.map((ex, idx) => {
+              const sentenceKey = `detail-atlas-${word.slug}-${ex.kind}-${idx}`;
               const isPlaying =
-                Boolean(ex.audioUrl) &&
                 audioState.playing &&
-                audioState.activeUrl === ex.audioUrl;
+                audioState.activeSentenceKey === sentenceKey;
               const kindLabel =
                 ex.kind === "ielts" ? "雅思学术" : "日常语境";
 
               return (
                 <li
                   key={`atlas-${ex.kind}-${idx}`}
-                  className={`wf-sentence-item space-y-1 ${isPlaying ? "wf-sentence-active px-2.5 py-2" : ""}`}
+                  className={`wf-sentence-item -mx-2 space-y-1 px-2 py-1.5 ${isPlaying ? "wf-sentence-active" : ""}`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="text-[13px] font-medium"
-                      style={{
-                        color: isPlaying ? "var(--accent)" : "var(--muted)",
-                      }}
-                    >
-                      {kindLabel}
-                    </span>
-                    {ex.audioUrl ? (
-                      <button
-                        type="button"
-                        className={`wf-sentence-audio-btn ${isPlaying ? "wf-sentence-audio-btn-active" : ""}`}
-                        aria-pressed={isPlaying}
-                        aria-label={
-                          isPlaying
-                            ? `暂停${kindLabel}例句朗读`
-                            : `朗读${kindLabel}例句`
-                        }
-                        onClick={() => playCustomAudioUrl(ex.audioUrl!)}
-                      >
-                        <Volume2
-                          size={14}
-                          strokeWidth={1.7}
-                          aria-hidden="true"
-                        />
-                        <span>{isPlaying ? "暂停" : "朗读"}</span>
-                      </button>
-                    ) : null}
+                  <div
+                    className="pl-[32px] text-[13px] font-medium"
+                    style={{
+                      color: isPlaying ? "var(--accent)" : "var(--muted)",
+                    }}
+                  >
+                    {kindLabel}
                   </div>
-                  <p
-                    className="text-[15px] leading-relaxed"
-                    style={{ color: "var(--fg)" }}
-                  >
-                    <LinkWord text={ex.en} />
-                  </p>
-                  <p
-                    className="text-[13px] leading-relaxed"
-                    style={{ color: "var(--muted)" }}
-                  >
-                    {ex.zh}
-                  </p>
+                  <div className="flex items-start gap-1.5">
+                    <button
+                      type="button"
+                      className={`wf-sentence-icon-btn mt-[1px] ${isPlaying ? "wf-sentence-icon-btn-active" : ""}`}
+                      aria-pressed={isPlaying}
+                      aria-label={
+                        isPlaying
+                          ? `暂停${kindLabel}例句朗读`
+                          : `朗读${kindLabel}例句`
+                      }
+                      title={isPlaying ? "暂停" : "朗读"}
+                      onClick={() =>
+                        playSentenceAudio({
+                          key: sentenceKey,
+                          text: ex.en,
+                          audioUrl: ex.audioUrl,
+                          accent: preferredAccent,
+                        })
+                      }
+                    >
+                      <Volume2
+                        size={15}
+                        strokeWidth={1.8}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p
+                        className="text-[15px] leading-relaxed"
+                        style={{ color: "var(--fg)" }}
+                      >
+                        <LinkWord text={ex.en} />
+                      </p>
+                      <p
+                        className="text-[13px] leading-relaxed"
+                        style={{ color: "var(--muted)" }}
+                      >
+                        {ex.zh}
+                      </p>
+                    </div>
+                  </div>
                 </li>
               );
             })}
 
-            {extraSentences.map((s) => (
-              <li key={s.id} className="space-y-1">
-                <p
-                  className="text-[15px] leading-relaxed"
-                  style={{ color: "var(--fg)" }}
+            {extraSentences.map((s, idx) => {
+              const sentenceKey = `detail-extra-${s.id}`;
+              const isPlaying =
+                audioState.playing &&
+                audioState.activeSentenceKey === sentenceKey;
+
+              return (
+                <li
+                  key={s.id}
+                  className={`wf-sentence-item -mx-2 flex items-start gap-1.5 px-2 py-1.5 ${isPlaying ? "wf-sentence-active" : ""}`}
                 >
-                  <LinkWord text={s.content} />
-                </p>
-                <p
-                  className="text-[13px] leading-relaxed"
-                  style={{ color: "var(--muted)" }}
-                >
-                  {s.transCn}
-                </p>
-              </li>
-            ))}
+                  <button
+                    type="button"
+                    className={`wf-sentence-icon-btn mt-[1px] ${isPlaying ? "wf-sentence-icon-btn-active" : ""}`}
+                    aria-pressed={isPlaying}
+                    aria-label={
+                      isPlaying
+                        ? `暂停补充例句 ${idx + 1} 朗读`
+                        : `朗读补充例句 ${idx + 1}`
+                    }
+                    title={isPlaying ? "暂停" : "朗读"}
+                    onClick={() =>
+                      playSentenceAudio({
+                        key: sentenceKey,
+                        text: s.content,
+                        accent: preferredAccent,
+                      })
+                    }
+                  >
+                    <Volume2 size={15} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p
+                      className="text-[15px] leading-relaxed"
+                      style={{ color: "var(--fg)" }}
+                    >
+                      <LinkWord text={s.content} />
+                    </p>
+                    <p
+                      className="text-[13px] leading-relaxed"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      {s.transCn}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}

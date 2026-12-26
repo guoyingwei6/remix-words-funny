@@ -6,9 +6,21 @@ import type {
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+// Study day rolls over at 04:00 Asia/Shanghai (UTC+8), i.e., UTC + 4h
+const STUDY_DAY_OFFSET_MS = 4 * 60 * 60 * 1000;
 
 export const MASTERY_STABILITY_DAYS = 21;
+
+export function shanghaiStudyDayIndex(tsMs: number): number {
+  return Math.floor((tsMs + STUDY_DAY_OFFSET_MS) / DAY_MS);
+}
+
+export function nextStudyDayStartMs(
+  nowMs: number,
+  addDays: number = 1,
+): number {
+  return (shanghaiStudyDayIndex(nowMs) + addDays) * DAY_MS - STUDY_DAY_OFFSET_MS;
+}
 
 export const EMPTY_WORD_MEMORY: IWordMemorySnapshot = {
   status: "new",
@@ -37,6 +49,7 @@ export function scheduleFsrsReview(
   memory: IWordMemorySnapshot;
   graduated: boolean;
   intervalLabel: string;
+  scheduledDays: number;
 } {
   const hasMasteredKeep = prev !== null && prev.status === "mastered" && grade === "good";
   if (hasMasteredKeep) {
@@ -45,7 +58,7 @@ export function scheduleFsrsReview(
     return {
       memory: {
         status: "mastered",
-        dueAt: nowMs + keptDays * DAY_MS,
+        dueAt: nextStudyDayStartMs(nowMs, keptDays),
         stability: nextStability,
         difficulty: prev.difficulty || 5,
         reps: (prev.reps || 1) + 1,
@@ -55,6 +68,7 @@ export function scheduleFsrsReview(
       },
       graduated: true,
       intervalLabel: "保持",
+      scheduledDays: keptDays,
     };
   }
 
@@ -79,28 +93,34 @@ export function scheduleFsrsReview(
       (grade === "again" && prev !== null && prev.reps > 0 ? 1 : 0);
 
     if (grade === "again") {
-      nextStability = 0.4;
+      nextStability = 0.5;
       nextDifficulty = 6.8;
       nextFsrsState = 1;
       dueAt = nowMs + 10 * MINUTE_MS;
     } else if (grade === "hard") {
-      nextStability = 1.2;
-      nextDifficulty = 5.8;
+      nextStability = 2.0;
+      nextDifficulty = 5.6;
       nextFsrsState = 2;
-      scheduledDays = 1;
-      dueAt = nowMs + scheduledDays * DAY_MS;
+      scheduledDays = 2;
+      dueAt = nextStudyDayStartMs(nowMs, scheduledDays);
     } else {
-      nextStability = 3.2;
-      nextDifficulty = 4.9;
+      nextStability = 4.0;
+      nextDifficulty = 4.8;
       nextFsrsState = 2;
-      scheduledDays = 3;
-      dueAt = nowMs + scheduledDays * DAY_MS;
+      scheduledDays = 4;
+      dueAt = nextStudyDayStartMs(nowMs, scheduledDays);
     }
   } else {
     const s = prev.stability;
     const d = prev.difficulty;
     const elapsedDays = prev.lastReviewAt
-      ? Math.max(0, (nowMs - prev.lastReviewAt) / DAY_MS)
+      ? prev.fsrsState === 2
+        ? Math.max(
+            0,
+            (nowMs - prev.lastReviewAt) / DAY_MS,
+            shanghaiStudyDayIndex(nowMs) - shanghaiStudyDayIndex(prev.lastReviewAt),
+          )
+        : Math.max(0, (nowMs - prev.lastReviewAt) / DAY_MS)
       : 0;
     const r = Math.pow(1 + elapsedDays / (9 * s), -1);
 
@@ -117,14 +137,14 @@ export function scheduleFsrsReview(
       nextDifficulty = clamp(d + 0.25, 1, 10);
       nextFsrsState = 2;
       scheduledDays = Math.max(1, Math.round(nextStability));
-      dueAt = nowMs + scheduledDays * DAY_MS;
+      dueAt = nextStudyDayStartMs(nowMs, scheduledDays);
     } else {
       const growth = s * (1 + (11 - d) * 0.14 * (0.4 + 0.8 * (1 - r)));
       nextStability = Math.max(2, growth, Math.max(s, 1) * 1.45);
       nextDifficulty = clamp(d - 0.15, 1, 10);
       nextFsrsState = 2;
       scheduledDays = Math.max(2, Math.round(nextStability));
-      dueAt = nowMs + scheduledDays * DAY_MS;
+      dueAt = nextStudyDayStartMs(nowMs, scheduledDays);
     }
   }
 
@@ -156,6 +176,7 @@ export function scheduleFsrsReview(
     },
     graduated,
     intervalLabel,
+    scheduledDays,
   };
 }
 
@@ -170,10 +191,6 @@ export function previewFsrsIntervals(
   };
 }
 
-function shanghaiDayIndex(tsMs: number): number {
-  return Math.floor((tsMs + SHANGHAI_OFFSET_MS) / DAY_MS);
-}
-
 export function formatMemoryRowBadge(
   status: MemoryStatus,
   dueAt: number | null,
@@ -181,7 +198,11 @@ export function formatMemoryRowBadge(
 ): string {
   if (status !== "review") return "";
   if (dueAt === null || dueAt <= nowMs) return "待复习";
-  const dayDiff = shanghaiDayIndex(dueAt) - shanghaiDayIndex(nowMs);
+  const remainingMs = dueAt - nowMs;
+  if (remainingMs < 60 * MINUTE_MS) {
+    return `${Math.max(1, Math.ceil(remainingMs / MINUTE_MS))}分钟后`;
+  }
+  const dayDiff = shanghaiStudyDayIndex(dueAt) - shanghaiStudyDayIndex(nowMs);
   if (dayDiff <= 0) return "今日稍后";
   return `${dayDiff}天后`;
 }

@@ -18,8 +18,10 @@ import {
   playWordAudio,
   preloadAudioUrl,
   preloadImageUrl,
+  stopSentenceAudio,
 } from "~/common/audio";
 import { LAST_BOOK_COOKIE } from "~/common/constants";
+import { nextStudyDayStartMs } from "~/common/fsrs";
 import { useProgress } from "~/common/progressContext";
 import {
   dueScopeAtom,
@@ -147,6 +149,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   );
   const [renderNowMs, setRenderNowMs] = useState<number>(serverNowMs);
   const [dueCutoffMs, setDueCutoffMs] = useState<number>(serverNowMs);
+  const [dueScheduleTick, setDueScheduleTick] = useState(0);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -156,6 +159,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const sessionReviewedSlugsRef = useRef<Map<string, number>>(new Map());
   const confirmedReviewedSlugsRef = useRef<Set<string>>(new Set());
   const inFlightWordsRef = useRef<Set<string>>(new Set());
+  const upcomingDueTimesRef = useRef<Set<number>>(new Set());
   const opIdRef = useRef(0);
   const pendingAdvanceRef = useRef<PendingAdvance | null>(null);
   const [pendingAdvanceTick, setPendingAdvanceTick] = useState(0);
@@ -269,11 +273,22 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     ),
   );
 
-  // Reset detail pane scroll position (desktop & mobile drawer) when switching words
+  // Reset detail pane scroll position and stop sentence audio when switching words, views, or closing drawer
   useEffect(() => {
+    stopSentenceAudio();
     detailScrollRef.current?.scrollTo({ top: 0 });
     mobileDetailScrollRef.current?.scrollTo({ top: 0 });
-  }, [effectiveSelectedSlug]);
+  }, [effectiveSelectedSlug, viewMode]);
+
+  useEffect(() => {
+    if (!isDesktop && !isWordDrawerOpen) {
+      stopSentenceAudio();
+    }
+  }, [isDesktop, isWordDrawerOpen]);
+
+  useEffect(() => {
+    return () => stopSentenceAudio();
+  }, []);
 
   const prefetchWord = useCallback(
     (slug: string) => {
@@ -352,13 +367,15 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     }
   }, [isDesktop, isWordDrawerOpen, setIsWordDrawerOpen]);
 
-  // Schedule a single refresh timer for the earliest upcoming due word (<= 1h) or next UTC+8 midnight
+  // Schedule a single refresh timer for the earliest upcoming due word (<= 1h), 04:00 study day rollover, or UTC+8 midnight
   useEffect(() => {
     const now = Date.now();
     const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
     const nextMidnightMs =
       (Math.floor((now + shanghaiOffsetMs) / 86_400_000) + 1) * 86_400_000 -
       shanghaiOffsetMs;
+    const nextStudyRolloverMs = nextStudyDayStartMs(now, 1);
+    const nextBoundaryMs = Math.min(nextMidnightMs, nextStudyRolloverMs);
     let earliestDue: number | null = null;
     for (const item of activeItems) {
       if (item.memoryStatus !== "review" || item.dueAt === null) continue;
@@ -371,13 +388,27 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         earliestDue = item.dueAt;
       }
     }
+    for (const ts of upcomingDueTimesRef.current) {
+      if (ts <= now) {
+        upcomingDueTimesRef.current.delete(ts);
+        continue;
+      }
+      if (ts - now <= 3_600_000 && (earliestDue === null || ts < earliestDue)) {
+        earliestDue = ts;
+      }
+    }
     const targetAt =
-      earliestDue !== null && earliestDue < nextMidnightMs
+      earliestDue !== null && earliestDue < nextBoundaryMs
         ? earliestDue
-        : nextMidnightMs;
+        : nextBoundaryMs;
     const delay = Math.max(200, targetAt - now + 250);
     const timer = window.setTimeout(() => {
-      setRenderNowMs(Date.now());
+      const firedAt = Date.now();
+      for (const ts of upcomingDueTimesRef.current) {
+        if (ts <= firedAt) upcomingDueTimesRef.current.delete(ts);
+      }
+      setRenderNowMs(firedAt);
+      setDueCutoffMs(firedAt);
       void queryClient
         .fetchQuery(
           trpcClient.loader.getBooksWithProgress.queryOptions(undefined, {
@@ -408,7 +439,14 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [activeItems, renderNowMs, queryClient, syncProgressFromServer, setToast]);
+  }, [
+    activeItems,
+    renderNowMs,
+    dueScheduleTick,
+    queryClient,
+    syncProgressFromServer,
+    setToast,
+  ]);
 
   // Lightbox Escape handler (capture phase so it closes before drawers/search)
   useEffect(() => {
@@ -727,8 +765,17 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         wordSlug: item.slug,
         grade,
       })
-        .then(() => {
+        .then((res) => {
           confirmedReviewedSlugsRef.current.add(item.slug);
+          if (
+            res.memory.status === "review" &&
+            res.memory.dueAt !== null &&
+            res.memory.dueAt > Date.now() &&
+            res.memory.dueAt - Date.now() <= 3_600_000
+          ) {
+            upcomingDueTimesRef.current.add(res.memory.dueAt);
+            setDueScheduleTick((n) => n + 1);
+          }
           if (pendingAdvanceRef.current?.opId === opId) {
             pendingAdvanceRef.current.readyToFetch = true;
             setPendingAdvanceTick((n) => n + 1);
@@ -1229,6 +1276,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 isBundleLoading={bundleQuery.isFetching}
                 isBundleError={bundleQuery.isError}
                 nowMs={renderNowMs}
+                preferredAccent={autoPlay === "us" ? "us" : "uk"}
                 onRetryBundle={() => void bundleQuery.refetch()}
                 index={Math.max(0, selectedIndex)}
                 total={activeItems.length}
@@ -1457,6 +1505,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 isLoading={bundleQuery.isFetching}
                 isError={bundleQuery.isError}
                 nowMs={renderNowMs}
+                preferredAccent={autoPlay === "us" ? "us" : "uk"}
                 onRetry={() => void bundleQuery.refetch()}
                 onReview={(grade) => {
                   if (selectedItem) reviewForItem(selectedItem, grade, true);
@@ -1497,6 +1546,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
               isLoading={bundleQuery.isFetching}
               isError={bundleQuery.isError}
               nowMs={renderNowMs}
+              preferredAccent={autoPlay === "us" ? "us" : "uk"}
               onRetry={() => void bundleQuery.refetch()}
               onReview={(grade) => {
                 if (selectedItem) reviewForItem(selectedItem, grade, true);

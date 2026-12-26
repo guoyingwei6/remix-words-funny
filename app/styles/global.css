@@ -467,33 +467,31 @@ html.dark {
     background-color: var(--accent-soft);
   }
 
-  .wf-sentence-audio-btn {
+  .wf-sentence-icon-btn {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    justify-content: center;
+    width: 26px;
     height: 26px;
-    padding: 0 8px;
+    padding: 0;
     border-radius: 6px;
-    border: 1px solid var(--border);
-    background-color: var(--surface);
+    border: 1px solid transparent;
+    background-color: transparent;
     color: var(--muted);
-    font-size: var(--text-sm);
-    font-weight: 500;
     cursor: pointer;
     flex-shrink: 0;
     transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
   }
 
-  .wf-sentence-audio-btn:hover {
+  .wf-sentence-icon-btn:hover {
     color: var(--fg);
     background-color: var(--surface-subtle);
-    border-color: var(--border-strong);
   }
 
-  .wf-sentence-audio-btn-active {
+  .wf-sentence-icon-btn-active {
     color: var(--accent);
-    border-color: var(--accent);
     background-color: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
   }
 
   .wf-scroll {

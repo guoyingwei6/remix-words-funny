@@ -1,6 +1,11 @@
 import { TRPCError } from "@trpc/server";
 import { PAGE_SIZE } from "~/common/constants";
-import { EMPTY_WORD_MEMORY, scheduleFsrsReview } from "~/common/fsrs";
+import {
+  EMPTY_WORD_MEMORY,
+  nextStudyDayStartMs,
+  scheduleFsrsReview,
+  shanghaiStudyDayIndex,
+} from "~/common/fsrs";
 import type {
   DueScope,
   FsrsGrade,
@@ -970,17 +975,22 @@ export async function reviewWordState(
     prevUpdatedAt !== null && rawNowMs <= prevUpdatedAt
       ? prevUpdatedAt + 1
       : rawNowMs;
-  const { memory, graduated, intervalLabel } = scheduleFsrsReview(
+  const { memory, graduated, intervalLabel, scheduledDays } = scheduleFsrsReview(
     prev,
     params.grade,
     nowMs,
   );
   const elapsedDays =
     prev?.lastReviewAt != null
-      ? Math.max(0, Math.floor((nowMs - prev.lastReviewAt) / DAY_MS))
+      ? prev.fsrsState === 2
+        ? Math.max(
+            0,
+            Math.floor((nowMs - prev.lastReviewAt) / DAY_MS),
+            shanghaiStudyDayIndex(nowMs) - shanghaiStudyDayIndex(prev.lastReviewAt),
+          )
+        : Math.max(0, Math.floor((nowMs - prev.lastReviewAt) / DAY_MS))
       : 0;
   const dueAt = memory.dueAt ?? nowMs;
-  const scheduledDays = Math.max(0, Math.round((dueAt - nowMs) / DAY_MS));
 
   const memoryStmt = hasPrevRow
     ? db
@@ -1115,7 +1125,7 @@ export async function setWordDoneState(
   const now = Date.now();
   const studyDate = shanghaiDateKey(now);
   if (done) {
-    const dueAt = now + 30 * DAY_MS;
+    const dueAt = nextStudyDayStartMs(now, 30);
     const batchRes = await db.batch([
       db
         .prepare(
