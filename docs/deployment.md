@@ -79,13 +79,24 @@ pnpm install
 pnpm exec wrangler d1 create wordsfunny
 ```
 
-执行表结构迁移（含 `WordAtlas`、`WordMemory` 与 `StudyLog`）：
+执行表结构迁移（含 `WordAtlas`、`WordMemory`、`StudyLog` 与 `StudyDaily`）：
 
 ```bash
 pnpm db:migrate:remote
 ```
 
 可选：在 Cloudflare 控制台的 D1 设置中开启 **Read Replication**（`mode: "auto"`）。应用已内置 `D1Database.withSession()` 与 `wf_d1_bookmark` Cookie 会话一致性，可将读请求路由至就近副本并保持写后立即可读。
+
+### 已有部署升级至含 `0005` 迁移版本
+
+`migrations/0005_study_stats_and_duration.sql` 会为 `StudyLog` 新增 `isNew` 列（按历史首次学习日回填）并新建 `StudyDaily` 表。已有生产环境升级须严格按以下顺序执行：
+
+1. 建议在东八区凌晨 `04:00` 学习日换日后短暂停写，避免旧版本与新统计口径跨日混写；
+2. 先执行 `pnpm db:migrate:remote` 应用 `0005` 迁移；
+3. 再推送或部署新版本 Worker；
+4. 上线后打开统计面板确认读数正常，并完成一次学习写入以验证「今日 N」与专注时长正常递增。
+
+> 勿先部署新代码再执行迁移（缺列/缺表会导致读写报错）；迁移完成后也不要继续使用旧 Worker 写入（旧语句未写 `isNew`，会导致新学词被记为 `isNew = 0`）。
 
 ### 生成词库 SQL
 

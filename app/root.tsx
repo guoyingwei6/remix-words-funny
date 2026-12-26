@@ -68,6 +68,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
   const [totalDone, setTotalDone] = useState<number>(loaderData.totalDone);
   const [totalDue, setTotalDue] = useState<number>(loaderData.totalDue);
   const [totalReview, setTotalReview] = useState<number>(loaderData.totalReview);
+  const [todayDone, setTodayDone] = useState<number>(loaderData.todayDone);
 
   useEffect(() => {
     setAllBooks(loaderData.allBooks);
@@ -75,6 +76,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
     setTotalDone(loaderData.totalDone);
     setTotalDue(loaderData.totalDue);
     setTotalReview(loaderData.totalReview);
+    setTodayDone(loaderData.todayDone);
   }, [loaderData]);
 
   const syncProgressFromServer = useCallback((data: IBooksWithProgress) => {
@@ -83,6 +85,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
     setTotalDone(data.totalDone);
     setTotalDue(data.totalDue);
     setTotalReview(data.totalReview);
+    setTodayDone(data.todayDone);
   }, []);
 
   const adjustBookDone = useCallback((bookSlug: string, delta: number) => {
@@ -98,9 +101,10 @@ export default function App({ loaderData }: Route.ComponentProps) {
   }, []);
 
   const applyLocalProgressDelta = useCallback((delta: ProgressDelta) => {
-    if (!delta.doneDelta && !delta.reviewDelta && !delta.dueDelta) return;
+    const todayDoneDelta = delta.todayDoneDelta ?? 0;
+    if (!delta.doneDelta && !delta.reviewDelta && !delta.dueDelta && !todayDoneDelta) return;
     const slugSet = new Set(delta.bookSlugs);
-    if (slugSet.size > 0) {
+    if (slugSet.size > 0 && (delta.doneDelta || delta.reviewDelta || delta.dueDelta)) {
       setAllBooks((prev) =>
         prev.map((b) =>
           slugSet.has(b.slug)
@@ -132,6 +136,9 @@ export default function App({ loaderData }: Route.ComponentProps) {
     if (delta.dueDelta) {
       setTotalDue((prev) => Math.max(0, prev + delta.dueDelta));
     }
+    if (todayDoneDelta) {
+      setTodayDone((prev) => Math.max(0, prev + todayDoneDelta));
+    }
   }, []);
 
   const toggleStarBookLocal = useCallback((bookSlug: string, starred: boolean) => {
@@ -154,6 +161,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
           totalDone,
           totalDue,
           totalReview,
+          todayDone,
           adjustBookDone,
           applyLocalProgressDelta,
           toggleStarBookLocal,

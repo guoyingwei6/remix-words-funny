@@ -1,4 +1,5 @@
 import {
+  hashKey,
   useMutation,
   useQueryClient,
   type InfiniteData,
@@ -10,6 +11,7 @@ import {
   EMPTY_WORD_MEMORY,
   nextStudyDayStartMs,
   scheduleFsrsReview,
+  shanghaiStudyDateKey,
 } from "~/common/fsrs";
 import { useProgress, type ProgressDelta } from "~/common/progressContext";
 import { toastMessageAtom } from "~/common/store";
@@ -52,15 +54,113 @@ type OptimisticWordContext = {
   predictedMemory: IWordMemorySnapshot | null;
   prevMemory: IWordMemorySnapshot | null;
   deltaNowMs: number;
+  todayDoneTrackerDateKey?: string;
+  todayDoneAddedWord?: string | null;
+  todayDoneAddedDirectOnly?: boolean;
+  todayDoneRemovedWord?: string | null;
+  todayDoneRemovedDirectOnly?: boolean;
   prevWordRows: SavedRowPosition[];
   prevSearchRows: SavedSearchRow[];
   prevBundles: SavedBundleState[];
 };
 
 const wordOpSeq = new Map<string, number>();
+const studiedTodayTracker = {
+  dateKey: "",
+  words: new Set<string>(),
+  directOnlyWords: new Set<string>(),
+};
 let progressSyncSeq = 0;
 let progressSyncTimer: number | null = null;
 let inFlightProgressMutations = 0;
+
+function ensureTrackerDay(nowMs: number): string {
+  const todayKey = shanghaiStudyDateKey(nowMs);
+  if (studiedTodayTracker.dateKey !== todayKey) {
+    studiedTodayTracker.dateKey = todayKey;
+    studiedTodayTracker.words.clear();
+    studiedTodayTracker.directOnlyWords.clear();
+  }
+  return todayKey;
+}
+
+function rollbackTracker(ctx: OptimisticWordContext) {
+  if (
+    !ctx.todayDoneTrackerDateKey ||
+    ensureTrackerDay(Date.now()) !== ctx.todayDoneTrackerDateKey
+  ) {
+    return;
+  }
+  if (ctx.todayDoneAddedWord) {
+    studiedTodayTracker.words.delete(ctx.todayDoneAddedWord);
+    if (ctx.todayDoneAddedDirectOnly) {
+      studiedTodayTracker.directOnlyWords.delete(ctx.todayDoneAddedWord);
+    }
+  }
+  if (ctx.todayDoneRemovedWord) {
+    studiedTodayTracker.words.add(ctx.todayDoneRemovedWord);
+    studiedTodayTracker.directOnlyWords.add(ctx.todayDoneRemovedWord);
+  }
+  if (ctx.todayDoneRemovedDirectOnly) {
+    studiedTodayTracker.directOnlyWords.add(ctx.wordLower);
+  }
+}
+
+function rollbackAppliedDelta(
+  applyLocalProgressDelta: (delta: ProgressDelta) => void,
+  ctx: OptimisticWordContext,
+) {
+  if (!hasAnyDelta(ctx.appliedDelta)) return;
+  const sameStudyDay =
+    Boolean(ctx.todayDoneTrackerDateKey) &&
+    ctx.todayDoneTrackerDateKey === ensureTrackerDay(Date.now());
+  const deltaToRevert: ProgressDelta = sameStudyDay
+    ? negateDelta(ctx.appliedDelta)
+    : {
+        bookSlugs: ctx.appliedDelta.bookSlugs,
+        doneDelta: -ctx.appliedDelta.doneDelta,
+        reviewDelta: -ctx.appliedDelta.reviewDelta,
+        dueDelta: -ctx.appliedDelta.dueDelta,
+      };
+  if (hasAnyDelta(deltaToRevert)) {
+    applyLocalProgressDelta(deltaToRevert);
+  }
+}
+
+export function syncBooksWithGuard(
+  queryClient: ReturnType<typeof useQueryClient>,
+  syncProgressFromServer: ReturnType<
+    typeof useProgress
+  >["syncProgressFromServer"],
+  onError?: () => void,
+): Promise<void> {
+  if (inFlightProgressMutations > 0) return Promise.resolve();
+  const syncSeq = ++progressSyncSeq;
+  return queryClient
+    .fetchQuery(
+      trpcClient.loader.getBooksWithProgress.queryOptions(undefined, {
+        staleTime: 0,
+      }),
+    )
+    .then((data) => {
+      if (syncSeq !== progressSyncSeq || inFlightProgressMutations > 0) return;
+      syncProgressFromServer(data);
+    })
+    .catch(() => {
+      if (syncSeq !== progressSyncSeq || inFlightProgressMutations > 0) return;
+      onError?.();
+    });
+}
+
+function hasAnyDelta(delta: ProgressDelta | null | undefined): delta is ProgressDelta {
+  return Boolean(
+    delta &&
+      (delta.doneDelta ||
+        delta.reviewDelta ||
+        delta.dueDelta ||
+        delta.todayDoneDelta),
+  );
+}
 
 function isConflictError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -144,6 +244,7 @@ function negateDelta(delta: ProgressDelta): ProgressDelta {
     doneDelta: -delta.doneDelta,
     reviewDelta: -delta.reviewDelta,
     dueDelta: -delta.dueDelta,
+    ...(delta.todayDoneDelta ? { todayDoneDelta: -delta.todayDoneDelta } : {}),
   };
 }
 
@@ -168,6 +269,9 @@ function reconcileServerDelta(
         doneDelta: ctx.appliedDelta.doneDelta + corr.doneDelta,
         reviewDelta: ctx.appliedDelta.reviewDelta + corr.reviewDelta,
         dueDelta: ctx.appliedDelta.dueDelta + corr.dueDelta,
+        ...(ctx.appliedDelta.todayDoneDelta
+          ? { todayDoneDelta: ctx.appliedDelta.todayDoneDelta }
+          : {}),
       };
     }
     return;
@@ -181,7 +285,11 @@ function reconcileServerDelta(
     );
     if (corr.doneDelta || corr.reviewDelta || corr.dueDelta) {
       applyLocalProgressDelta(corr);
-      ctx.appliedDelta = corr;
+      const prevTodayDelta = ctx.appliedDelta?.todayDoneDelta ?? 0;
+      ctx.appliedDelta = {
+        ...corr,
+        ...(prevTodayDelta ? { todayDoneDelta: prevTodayDelta } : {}),
+      };
     }
   }
 }
@@ -612,13 +720,21 @@ function settleProgressAndLists(
     ...trpcClient.loader.getStudyStats.pathFilter(),
     refetchType: "active",
   });
+  const conflictWordQueryHashes =
+    isConflict && ctx
+      ? new Set(ctx.prevWordRows.map((entry) => hashKey(entry.queryKey)))
+      : null;
+
   void queryClient.invalidateQueries({
     ...trpcClient.loader.getWordsPage.pathFilter(),
     refetchType:
       isError || ctx?.skippedOptimistic ? "active" : "none",
     predicate: (query) => {
       if (isConflict && ctx?.wordLower) {
-        return queryHasWordInPages(query, ctx.wordLower);
+        return (
+          conflictWordQueryHashes?.has(query.queryHash) ||
+          queryHasWordInPages(query, ctx.wordLower)
+        );
       }
       const input = (
         query.queryKey[1] as { input?: { tab?: ListTabType } } | undefined
@@ -667,7 +783,11 @@ export function useWordDoneMutation() {
 
   return useMutation(
     trpcClient.action.setWordDone.mutationOptions({
-      onMutate: async (vars: { wordSlug: string; done: boolean }) => {
+      onMutate: async (vars: {
+        wordSlug: string;
+        done: boolean;
+        durationSec?: number;
+      }) => {
         const { wordLower, prevMemoryForDelta, targetSlugs, bookSlugs } =
           resolveWordInfo(queryClient, {
             wordSlug: vars.wordSlug,
@@ -679,6 +799,30 @@ export function useWordDoneMutation() {
         await cancelTargetedWordQueries(queryClient, wordLower, targetSlugs);
 
         const nowMs = Date.now();
+        const todayKey = ensureTrackerDay(nowMs);
+        const alreadyToday =
+          studiedTodayTracker.words.has(wordLower) ||
+          (prevMemoryForDelta?.lastReviewAt != null &&
+            shanghaiStudyDateKey(prevMemoryForDelta.lastReviewAt) === todayKey);
+        let todayDoneDelta = 0;
+        let todayDoneAddedWord: string | null = null;
+        let todayDoneAddedDirectOnly = false;
+        let todayDoneRemovedWord: string | null = null;
+        if (vars.done) {
+          if (!alreadyToday) {
+            studiedTodayTracker.words.add(wordLower);
+            studiedTodayTracker.directOnlyWords.add(wordLower);
+            todayDoneDelta = 1;
+            todayDoneAddedWord = wordLower;
+            todayDoneAddedDirectOnly = true;
+          }
+        } else if (studiedTodayTracker.directOnlyWords.has(wordLower)) {
+          studiedTodayTracker.words.delete(wordLower);
+          studiedTodayTracker.directOnlyWords.delete(wordLower);
+          todayDoneDelta = -1;
+          todayDoneRemovedWord = wordLower;
+        }
+
         const nextMemory: IWordMemorySnapshot = vars.done
           ? {
               status: "mastered",
@@ -699,15 +843,20 @@ export function useWordDoneMutation() {
           nowMs,
           true,
         );
-        const appliedDelta = prevMemoryForDelta
+        const baseDelta = prevMemoryForDelta
           ? computeProgressDelta(bookSlugs, prevMemoryForDelta, nextMemory, nowMs)
           : null;
-        if (
-          appliedDelta &&
-          (appliedDelta.doneDelta ||
-            appliedDelta.reviewDelta ||
-            appliedDelta.dueDelta)
-        ) {
+        const appliedDelta: ProgressDelta | null =
+          baseDelta || todayDoneDelta
+            ? {
+                bookSlugs,
+                doneDelta: baseDelta?.doneDelta ?? 0,
+                reviewDelta: baseDelta?.reviewDelta ?? 0,
+                dueDelta: baseDelta?.dueDelta ?? 0,
+                ...(todayDoneDelta ? { todayDoneDelta } : {}),
+              }
+            : null;
+        if (hasAnyDelta(appliedDelta)) {
           applyLocalProgressDelta(appliedDelta);
         }
         return {
@@ -720,6 +869,10 @@ export function useWordDoneMutation() {
           predictedMemory: nextMemory,
           prevMemory: prevMemoryForDelta,
           deltaNowMs: nowMs,
+          todayDoneTrackerDateKey: todayKey,
+          todayDoneAddedWord,
+          todayDoneAddedDirectOnly,
+          todayDoneRemovedWord,
           ...snap,
         };
       },
@@ -741,15 +894,9 @@ export function useWordDoneMutation() {
           showToast("状态已在其他页面更新，正在刷新");
           return;
         }
+        rollbackTracker(ctx);
         rollbackOptimisticWordState(queryClient, ctx);
-        if (
-          ctx.appliedDelta &&
-          (ctx.appliedDelta.doneDelta ||
-            ctx.appliedDelta.reviewDelta ||
-            ctx.appliedDelta.dueDelta)
-        ) {
-          applyLocalProgressDelta(negateDelta(ctx.appliedDelta));
-        }
+        rollbackAppliedDelta(applyLocalProgressDelta, ctx);
         showToast("保存进度失败，已回滚");
       },
       onSettled: (_data, err, _vars, ctx) => {
@@ -776,6 +923,7 @@ export function useWordReviewMutation() {
         word: string;
         wordSlug?: string;
         grade: FsrsGrade;
+        durationSec?: number;
       }) => {
         const {
           wordLower,
@@ -795,17 +943,49 @@ export function useWordReviewMutation() {
         await cancelTargetedWordQueries(queryClient, wordLower, targetSlugs);
 
         const nowMs = Date.now();
+        const todayKey = ensureTrackerDay(nowMs);
+        const alreadyToday =
+          studiedTodayTracker.words.has(wordLower) ||
+          (prevMemoryForDelta?.lastReviewAt != null &&
+            shanghaiStudyDateKey(prevMemoryForDelta.lastReviewAt) === todayKey);
+        const todayDoneRemovedDirectOnly =
+          studiedTodayTracker.directOnlyWords.delete(wordLower);
+        let todayDoneDelta = 0;
+        let todayDoneAddedWord: string | null = null;
+        if (!alreadyToday) {
+          studiedTodayTracker.words.add(wordLower);
+          todayDoneDelta = 1;
+          todayDoneAddedWord = wordLower;
+        }
+
         if (!hasAuthoritativeMemory) {
+          const appliedDelta: ProgressDelta | null = todayDoneDelta
+            ? {
+                bookSlugs,
+                doneDelta: 0,
+                reviewDelta: 0,
+                dueDelta: 0,
+                todayDoneDelta,
+              }
+            : null;
+          if (appliedDelta) {
+            applyLocalProgressDelta(appliedDelta);
+          }
           return {
             wordLower,
             seq,
             skippedOptimistic: true,
             targetSlugs,
             bookSlugs,
-            appliedDelta: null,
+            appliedDelta,
             predictedMemory: null,
             prevMemory: prevMemoryForDelta,
             deltaNowMs: nowMs,
+            todayDoneTrackerDateKey: todayKey,
+            todayDoneAddedWord,
+            todayDoneAddedDirectOnly: false,
+            todayDoneRemovedWord: null,
+            todayDoneRemovedDirectOnly,
             prevWordRows: [],
             prevSearchRows: [],
             prevBundles: [],
@@ -820,17 +1000,16 @@ export function useWordReviewMutation() {
           nowMs,
           true,
         );
-        const appliedDelta = computeProgressDelta(
+        const baseDelta = computeProgressDelta(
           bookSlugs,
           prevMemory,
           scheduled.memory,
           nowMs,
         );
-        if (
-          appliedDelta.doneDelta ||
-          appliedDelta.reviewDelta ||
-          appliedDelta.dueDelta
-        ) {
+        const appliedDelta: ProgressDelta = todayDoneDelta
+          ? { ...baseDelta, todayDoneDelta }
+          : baseDelta;
+        if (hasAnyDelta(appliedDelta)) {
           applyLocalProgressDelta(appliedDelta);
         }
         return {
@@ -843,6 +1022,11 @@ export function useWordReviewMutation() {
           predictedMemory: scheduled.memory,
           prevMemory,
           deltaNowMs: nowMs,
+          todayDoneTrackerDateKey: todayKey,
+          todayDoneAddedWord,
+          todayDoneAddedDirectOnly: false,
+          todayDoneRemovedWord: null,
+          todayDoneRemovedDirectOnly,
           ...snap,
         };
       },
@@ -869,15 +1053,9 @@ export function useWordReviewMutation() {
           showToast("状态已在其他页面更新，正在刷新");
           return;
         }
+        rollbackTracker(ctx);
         rollbackOptimisticWordState(queryClient, ctx);
-        if (
-          ctx.appliedDelta &&
-          (ctx.appliedDelta.doneDelta ||
-            ctx.appliedDelta.reviewDelta ||
-            ctx.appliedDelta.dueDelta)
-        ) {
-          applyLocalProgressDelta(negateDelta(ctx.appliedDelta));
-        }
+        rollbackAppliedDelta(applyLocalProgressDelta, ctx);
         showToast("保存复习评分失败，已回滚");
       },
       onSettled: (_data, err, _vars, ctx) => {

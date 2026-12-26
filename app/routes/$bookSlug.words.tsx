@@ -21,7 +21,7 @@ import {
   stopSentenceAudio,
 } from "~/common/audio";
 import { LAST_BOOK_COOKIE } from "~/common/constants";
-import { nextStudyDayStartMs } from "~/common/fsrs";
+import { nextStudyDayStartMs, shanghaiStudyDateKey } from "~/common/fsrs";
 import { useProgress } from "~/common/progressContext";
 import {
   dueScopeAtom,
@@ -53,6 +53,7 @@ import { useAutoPlay } from "~/hooks/useAutoPlay";
 import { useDebounceSearchWord } from "~/hooks/useDebounceSearchWord";
 import { useDesktopTwoPane } from "~/hooks/useDesktopTwoPane";
 import {
+  syncBooksWithGuard,
   useWordDoneMutation,
   useWordReviewMutation,
 } from "~/hooks/useWordDoneMutation";
@@ -119,7 +120,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     serverNowMs,
   } = loaderData;
   const queryClient = useQueryClient();
-  const { allBooks, totalDue, syncProgressFromServer } = useProgress();
+  const { allBooks, totalDue, todayDone, syncProgressFromServer } = useProgress();
   const isDesktop = useDesktopTwoPane();
   const { themeMode, setThemeMode, cycleTheme } = useAppTheme();
   const { autoPlay, setAutoPlay } = useAutoPlay();
@@ -162,7 +163,63 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const upcomingDueTimesRef = useRef<Set<number>>(new Set());
   const opIdRef = useRef(0);
   const pendingAdvanceRef = useRef<PendingAdvance | null>(null);
+  const lastActivityMsRef = useRef<number>(0);
+  const activeBufferMsRef = useRef<number>(0);
+  const activeBufferDateRef = useRef<string>("");
   const [pendingAdvanceTick, setPendingAdvanceTick] = useState(0);
+
+  const ensureActiveBufferDay = useCallback((now: number) => {
+    const todayKey = shanghaiStudyDateKey(now);
+    if (activeBufferDateRef.current !== todayKey) {
+      activeBufferDateRef.current = todayKey;
+      activeBufferMsRef.current = 0;
+      lastActivityMsRef.current = now;
+      return true;
+    }
+    return false;
+  }, []);
+
+  const markStudyActivity = useCallback(() => {
+    const now = Date.now();
+    if (ensureActiveBufferDay(now)) return;
+    const last = lastActivityMsRef.current;
+    lastActivityMsRef.current = now;
+    if (last <= 0) return;
+    const gap = now - last;
+    if (gap > 0 && gap <= 60_000) {
+      activeBufferMsRef.current = Math.min(
+        300_000,
+        activeBufferMsRef.current + gap,
+      );
+    }
+  }, [ensureActiveBufferDay]);
+
+  const takeActiveDurationSec = useCallback(() => {
+    markStudyActivity();
+    const durationDate = activeBufferDateRef.current;
+    const sec = Math.min(300, Math.floor(activeBufferMsRef.current / 1000));
+    activeBufferMsRef.current -= sec * 1000;
+    return { sec, durationDate };
+  }, [markStudyActivity]);
+
+  useEffect(() => {
+    const now = Date.now();
+    activeBufferDateRef.current = shanghaiStudyDateKey(now);
+    lastActivityMsRef.current = now;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        markStudyActivity();
+      } else if (document.visibilityState === "visible") {
+        const visibleNow = Date.now();
+        ensureActiveBufferDay(visibleNow);
+        lastActivityMsRef.current = visibleNow;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [markStudyActivity, ensureActiveBufferDay]);
 
   const { searchWord } = useDebounceSearchWord();
   const isSearching = Boolean(searchWord);
@@ -367,15 +424,10 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     }
   }, [isDesktop, isWordDrawerOpen, setIsWordDrawerOpen]);
 
-  // Schedule a single refresh timer for the earliest upcoming due word (<= 1h), 04:00 study day rollover, or UTC+8 midnight
+  // Schedule a single refresh timer for the earliest upcoming due word (<= 1h) or 04:00 study day rollover
   useEffect(() => {
     const now = Date.now();
-    const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
-    const nextMidnightMs =
-      (Math.floor((now + shanghaiOffsetMs) / 86_400_000) + 1) * 86_400_000 -
-      shanghaiOffsetMs;
-    const nextStudyRolloverMs = nextStudyDayStartMs(now, 1);
-    const nextBoundaryMs = Math.min(nextMidnightMs, nextStudyRolloverMs);
+    const nextBoundaryMs = nextStudyDayStartMs(now, 1);
     let earliestDue: number | null = null;
     for (const item of activeItems) {
       if (item.memoryStatus !== "review" || item.dueAt === null) continue;
@@ -409,22 +461,13 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       }
       setRenderNowMs(firedAt);
       setDueCutoffMs(firedAt);
-      void queryClient
-        .fetchQuery(
-          trpcClient.loader.getBooksWithProgress.queryOptions(undefined, {
-            staleTime: 0,
-          }),
-        )
-        .then((data) => {
-          syncProgressFromServer(data);
-        })
-        .catch(() => {
-          const msg = "待复习状态刷新失败，请稍后重试";
-          setToast(msg);
-          window.setTimeout(() => {
-            setToast((cur) => (cur === msg ? null : cur));
-          }, 2200);
-        });
+      void syncBooksWithGuard(queryClient, syncProgressFromServer, () => {
+        const msg = "待复习状态刷新失败，请稍后重试";
+        setToast(msg);
+        window.setTimeout(() => {
+          setToast((cur) => (cur === msg ? null : cur));
+        }, 2200);
+      });
       void queryClient.invalidateQueries(
         trpcClient.loader.getStudyStats.pathFilter(),
       );
@@ -604,6 +647,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const moveSelection = useCallback(
     (delta: number) => {
       if (activeItems.length === 0) return;
+      markStudyActivity();
       pendingAdvanceRef.current = null;
       const cur = selectedIndex >= 0 ? selectedIndex : 0;
       const next = Math.max(0, Math.min(activeItems.length - 1, cur + delta));
@@ -632,7 +676,14 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         rowEl.scrollIntoView({ block: "nearest" });
       }
     },
-    [activeItems, selectedIndex, activeListQuery, setSelectedSlug, viewMode],
+    [
+      activeItems,
+      selectedIndex,
+      activeListQuery,
+      setSelectedSlug,
+      viewMode,
+      markStudyActivity,
+    ],
   );
 
   const advanceAfterRemoval = useCallback(
@@ -717,7 +768,14 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
-      void setWordDoneAsync({ wordSlug: item.slug, done: nextDone })
+      const taken = nextDone ? takeActiveDurationSec() : null;
+      const durationSec = taken?.sec ?? 0;
+      const durationDate = taken?.durationDate ?? "";
+      void setWordDoneAsync({
+        wordSlug: item.slug,
+        done: nextDone,
+        ...(durationSec > 0 ? { durationSec } : {}),
+      })
         .then(() => {
           if (nextDone) {
             confirmedReviewedSlugsRef.current.add(item.slug);
@@ -728,6 +786,16 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           }
         })
         .catch(() => {
+          if (durationSec > 0) {
+            const now = Date.now();
+            if (durationDate === shanghaiStudyDateKey(now)) {
+              ensureActiveBufferDay(now);
+              activeBufferMsRef.current = Math.min(
+                300_000,
+                activeBufferMsRef.current + durationSec * 1000,
+              );
+            }
+          }
           if (
             sessionReviewedSlugsRef.current.get(item.slug) === opId &&
             !confirmedReviewedSlugsRef.current.has(item.slug)
@@ -742,7 +810,14 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           inFlightWordsRef.current.delete(wordKey);
         });
     },
-    [isSearching, listTab, advanceAfterRemoval, setWordDoneAsync],
+    [
+      isSearching,
+      listTab,
+      advanceAfterRemoval,
+      setWordDoneAsync,
+      takeActiveDurationSec,
+      ensureActiveBufferDay,
+    ],
   );
 
   const reviewForItem = useCallback(
@@ -760,10 +835,12 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
+      const { sec: durationSec, durationDate } = takeActiveDurationSec();
       void reviewWordAsync({
         word: item.word,
         wordSlug: item.slug,
         grade,
+        ...(durationSec > 0 ? { durationSec } : {}),
       })
         .then((res) => {
           confirmedReviewedSlugsRef.current.add(item.slug);
@@ -782,6 +859,16 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           }
         })
         .catch(() => {
+          if (durationSec > 0) {
+            const now = Date.now();
+            if (durationDate === shanghaiStudyDateKey(now)) {
+              ensureActiveBufferDay(now);
+              activeBufferMsRef.current = Math.min(
+                300_000,
+                activeBufferMsRef.current + durationSec * 1000,
+              );
+            }
+          }
           if (
             sessionReviewedSlugsRef.current.get(item.slug) === opId &&
             !confirmedReviewedSlugsRef.current.has(item.slug)
@@ -796,16 +883,24 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           inFlightWordsRef.current.delete(wordKey);
         });
     },
-    [isSearching, listTab, advanceAfterRemoval, reviewWordAsync],
+    [
+      isSearching,
+      listTab,
+      advanceAfterRemoval,
+      reviewWordAsync,
+      takeActiveDurationSec,
+      ensureActiveBufferDay,
+    ],
   );
 
   const handleSelectRow = useCallback(
     (item: IWordRow) => {
+      markStudyActivity();
       pendingAdvanceRef.current = null;
       setSelectedSlug(item.slug);
       if (!isDesktop) setIsWordDrawerOpen(true);
     },
-    [isDesktop, setIsWordDrawerOpen, setSelectedSlug],
+    [isDesktop, setIsWordDrawerOpen, setSelectedSlug, markStudyActivity],
   );
 
   const handleReviewRow = useCallback(
@@ -822,14 +917,18 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     [toggleDoneForItem],
   );
 
-  const handleRevealRow = useCallback((slug: string) => {
-    setRevealedSlugs((prev) => {
-      if (prev.has(slug)) return prev;
-      const next = new Set(prev);
-      next.add(slug);
-      return next;
-    });
-  }, []);
+  const handleRevealRow = useCallback(
+    (slug: string) => {
+      markStudyActivity();
+      setRevealedSlugs((prev) => {
+        if (prev.has(slug)) return prev;
+        const next = new Set(prev);
+        next.add(slug);
+        return next;
+      });
+    },
+    [markStudyActivity],
+  );
 
   // Focus search bar when opened
   useEffect(() => {
@@ -901,6 +1000,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (e.key === "h" || e.key === "H") {
         if (e.repeat) return;
         e.preventDefault();
+        markStudyActivity();
         setHideMeaning((prev) => !prev);
         setRevealedSlugs(new Set());
         return;
@@ -949,6 +1049,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         }
         if (!selectedItem) return;
         e.preventDefault();
+        markStudyActivity();
         if (viewMode === "flashcard" && !flashRevealed) {
           setRevealedFlashSlug(effectiveSelectedSlug);
         } else if (hideMeaning) {
@@ -991,6 +1092,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     setSearchInput,
     toggleDoneForItem,
     reviewForItem,
+    markStudyActivity,
   ]);
 
   const themeIcon =
@@ -1066,6 +1168,27 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1 min-[640px]:gap-1.5">
+            <button
+              type="button"
+              className="wf-btn wf-tabular hidden h-8 px-2.5 min-[640px]:inline-flex"
+              style={
+                todayDone > 0
+                  ? {
+                      color: "var(--fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--accent) 24%, var(--border))",
+                    }
+                  : {
+                      color: "var(--muted)",
+                    }
+              }
+              aria-label={`今日已背 ${todayDone} 词，点击查看统计`}
+              title="查看学习统计"
+              onClick={() => setIsStatsModalOpen(true)}
+            >
+              {`今日 ${todayDone}`}
+            </button>
+
             {totalDue > 0 ? (
               <button
                 type="button"
@@ -1117,6 +1240,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
               aria-pressed={hideMeaning}
               title={hideMeaning ? "显示列表释义 (H)" : "遮罩释义自测 (H)"}
               onClick={() => {
+                markStudyActivity();
                 setHideMeaning((prev) => !prev);
                 setRevealedSlugs(new Set());
               }}
@@ -1284,7 +1408,10 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 isFetchNextPageError={activeListQuery.isFetchNextPageError}
                 onRetryNextPage={() => void activeListQuery.fetchNextPage()}
                 revealed={flashRevealed}
-                onReveal={() => setRevealedFlashSlug(effectiveSelectedSlug)}
+                onReveal={() => {
+                  markStudyActivity();
+                  setRevealedFlashSlug(effectiveSelectedSlug);
+                }}
                 onPrev={() => moveSelection(-1)}
                 onNext={() => moveSelection(1)}
                 onReview={(grade) => {

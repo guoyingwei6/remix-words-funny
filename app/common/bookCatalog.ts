@@ -21,6 +21,21 @@ export const BOOK_CATEGORIES: ReadonlyArray<{
   { id: "primary", label: "小学", match: (s) => s.includes("XiaoXue") },
 ];
 
+export type BookOrderFilter = "all" | "shuffled" | "ordered";
+
+const SHUFFLED_BOOK_RE = /^[A-Za-z0-9]+luan_\d+$/;
+const ORDERED_BOOK_RE = /^([A-Za-z0-9]+)_(\d+)$/;
+
+export function isShuffledBook(slug: string): boolean {
+  return SHUFFLED_BOOK_RE.test(slug);
+}
+
+export function getShuffledTwinSlug(slug: string): string | null {
+  if (slug.includes("luan_")) return null;
+  const match = ORDERED_BOOK_RE.exec(slug);
+  return match ? `${match[1]}luan_${match[2]}` : null;
+}
+
 export function getBookCategoryId(slug: string): BookCategoryId {
   return BOOK_CATEGORIES.find((cat) => cat.match(slug))?.id ?? "senior";
 }

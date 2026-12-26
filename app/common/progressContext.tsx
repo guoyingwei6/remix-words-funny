@@ -6,6 +6,7 @@ export type ProgressDelta = {
   doneDelta: number;
   reviewDelta: number;
   dueDelta: number;
+  todayDoneDelta?: number;
 };
 
 export type ProgressContextValue = {
@@ -14,6 +15,7 @@ export type ProgressContextValue = {
   totalDone: number;
   totalDue: number;
   totalReview: number;
+  todayDone: number;
   adjustBookDone: (bookSlug: string, delta: number) => void;
   applyLocalProgressDelta: (delta: ProgressDelta) => void;
   toggleStarBookLocal: (bookSlug: string, starred: boolean) => void;
@@ -27,6 +29,7 @@ export const ProgressContext = createContext<ProgressContextValue>({
   totalDone: 0,
   totalDue: 0,
   totalReview: 0,
+  todayDone: 0,
   adjustBookDone: () => {},
   applyLocalProgressDelta: () => {},
   toggleStarBookLocal: () => {},

@@ -7,12 +7,20 @@ import type {
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 // Study day rolls over at 04:00 Asia/Shanghai (UTC+8), i.e., UTC + 4h
-const STUDY_DAY_OFFSET_MS = 4 * 60 * 60 * 1000;
+export const STUDY_DAY_OFFSET_MS = 4 * 60 * 60 * 1000;
 
 export const MASTERY_STABILITY_DAYS = 21;
 
 export function shanghaiStudyDayIndex(tsMs: number): number {
   return Math.floor((tsMs + STUDY_DAY_OFFSET_MS) / DAY_MS);
+}
+
+export function shanghaiStudyDateKey(tsMs: number): string {
+  return new Date(tsMs + STUDY_DAY_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export function studyDayIndexToDateKey(dayIdx: number): string {
+  return new Date(dayIdx * DAY_MS).toISOString().slice(0, 10);
 }
 
 export function nextStudyDayStartMs(

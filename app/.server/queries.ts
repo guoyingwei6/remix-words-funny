@@ -4,7 +4,9 @@ import {
   EMPTY_WORD_MEMORY,
   nextStudyDayStartMs,
   scheduleFsrsReview,
+  shanghaiStudyDateKey,
   shanghaiStudyDayIndex,
+  studyDayIndexToDateKey,
 } from "~/common/fsrs";
 import type {
   DueScope,
@@ -35,7 +37,6 @@ const BOOKS_CACHE_KEY = "https://wordsfunny.internal/cache/books-catalog-v1";
 const BOOKS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const WORD_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const WORD_LRU_LIMIT = 256;
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
 const CJK_RE = /[\u4e00-\u9fff]/;
 const GLOBAL_CONTAINS_CURSOR_BASE = 1_000_000;
@@ -94,10 +95,6 @@ function lruSet(key: string, val: IWordStaticBundle): void {
 
 function escapeLike(input: string): string {
   return input.replace(/[\\%_]/g, "\\$&");
-}
-
-function shanghaiDateKey(tsMs: number): string {
-  return new Date(tsMs + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 function normalizeWordLower(word: string): string {
@@ -287,6 +284,9 @@ export async function getBooksWithProgress(
            GROUP BY status`,
         )
         .bind(nowMs),
+      db
+        .prepare(`SELECT COUNT(*) AS cnt FROM "StudyLog" WHERE studyDate = ?1`)
+        .bind(shanghaiStudyDateKey(nowMs)),
     ]),
   ]);
 
@@ -328,6 +328,11 @@ export async function getBooksWithProgress(
     }
   }
 
+  const todayDone = Number(
+    ((batchRes[3].results?.[0] ?? undefined) as { cnt?: number } | undefined)
+      ?.cnt ?? 0,
+  );
+
   return {
     allBooks: catalog.map((b) => {
       const counts = countsMap.get(b.slug);
@@ -342,6 +347,7 @@ export async function getBooksWithProgress(
     totalDone,
     totalDue,
     totalReview,
+    todayDone,
   };
 }
 
@@ -840,12 +846,10 @@ export async function searchWords(
 
 export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   const nowMs = Date.now();
-  const todayKey = shanghaiDateKey(nowMs);
-  // Start of UTC+8 day 185 days ago
-  const todayStartUtcMs =
-    Math.floor((nowMs + SHANGHAI_OFFSET_MS) / DAY_MS) * DAY_MS -
-    SHANGHAI_OFFSET_MS;
-  const cutoffDateKey = shanghaiDateKey(todayStartUtcMs - 185 * DAY_MS);
+  const todayIdx = shanghaiStudyDayIndex(nowMs);
+  const todayKey = studyDayIndexToDateKey(todayIdx);
+  const windowStartIdx = todayIdx - 185;
+  const windowStartKey = studyDayIndexToDateKey(windowStartIdx);
 
   const batch = await db.batch([
     db
@@ -857,20 +861,19 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
          FROM "WordMemory"`,
       )
       .bind(nowMs),
-    db
-      .prepare(
-        `SELECT studyDate AS date, COUNT(*) AS count
-         FROM "StudyLog"
-         WHERE studyDate >= ?1
-         GROUP BY studyDate
-         ORDER BY studyDate ASC`,
-      )
-      .bind(cutoffDateKey),
-    db
-      .prepare(`SELECT COUNT(*) AS count FROM "StudyLog" WHERE studyDate = ?1`)
-      .bind(todayKey),
     db.prepare(
-      `SELECT DISTINCT studyDate FROM "StudyLog" ORDER BY studyDate DESC`,
+      `SELECT studyDate AS date,
+              COUNT(*) AS count,
+              SUM(CASE WHEN isNew = 1 THEN 1 ELSE 0 END) AS newCount,
+              SUM(reviewCount) AS reviewActions
+       FROM "StudyLog"
+       GROUP BY studyDate
+       ORDER BY studyDate ASC`,
+    ),
+    db.prepare(
+      `SELECT studyDate AS date, durationSec
+       FROM "StudyDaily"
+       ORDER BY studyDate ASC`,
     ),
   ]);
 
@@ -881,41 +884,102 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   const dueNow = Number(totals?.dueNow ?? 0);
   const activeReview = Number(totals?.activeReview ?? 0);
 
-  const days: IStudyDay[] = (
-    (batch[1].results ?? []) as Array<{ date: string; count: number }>
-  ).map((r) => ({
-    date: String(r.date),
-    count: Number(r.count ?? 0),
-  }));
+  let totalStudyDays = 0;
+  let totalStudied = 0;
+  let totalReviewActions = 0;
+  let runningCumulative = 0;
+  const logMap = new Map<string, { count: number; newCount: number }>();
 
-  const todayDone = Number(
-    ((batch[2].results?.[0] ?? undefined) as { count?: number } | undefined)
-      ?.count ?? 0,
-  );
-  const studyDates = (
-    (batch[3].results ?? []) as Array<{ studyDate: string }>
-  ).map((r) => String(r.studyDate));
+  for (const r of (batch[1].results ?? []) as Array<{
+    date: string;
+    count: number;
+    newCount: number;
+    reviewActions: number;
+  }>) {
+    const date = String(r.date);
+    const count = Number(r.count ?? 0);
+    const newCount = Number(r.newCount ?? 0);
+    const reviewActions = Number(r.reviewActions ?? 0);
+    if (count > 0) totalStudyDays += 1;
+    totalStudied += newCount;
+    totalReviewActions += reviewActions;
+    if (date < windowStartKey) {
+      runningCumulative += newCount;
+    }
+    logMap.set(date, { count, newCount });
+  }
+
+  let totalDurationSec = 0;
+  const durationMap = new Map<string, number>();
+
+  for (const r of (batch[2].results ?? []) as Array<{
+    date: string;
+    durationSec: number;
+  }>) {
+    const date = String(r.date);
+    const durationSec = Number(r.durationSec ?? 0);
+    totalDurationSec += durationSec;
+    durationMap.set(date, durationSec);
+  }
+
+  const todayLog = logMap.get(todayKey);
+  const todayDone = todayLog?.count ?? 0;
+  const todayNew = todayLog?.newCount ?? 0;
+  const todayReview = Math.max(0, todayDone - todayNew);
+  const todayDurationSec = durationMap.get(todayKey) ?? 0;
 
   let streakDays = 0;
   // If user hasn't reviewed a word yet today, keep counting consecutive days ending yesterday
-  let expectedMs = todayDone > 0 ? todayStartUtcMs : todayStartUtcMs - DAY_MS;
-  for (const dateKey of studyDates) {
-    const expectedKey = shanghaiDateKey(expectedMs);
-    if (dateKey > expectedKey) continue;
-    if (dateKey === expectedKey) {
-      streakDays += 1;
-      expectedMs -= DAY_MS;
-    } else {
-      break;
-    }
+  let cursorIdx = todayDone > 0 ? todayIdx : todayIdx - 1;
+  while ((logMap.get(studyDayIndexToDateKey(cursorIdx))?.count ?? 0) > 0) {
+    streakDays += 1;
+    cursorIdx -= 1;
   }
 
-  return { totalDone, dueNow, activeReview, todayDone, streakDays, days };
+  const days: IStudyDay[] = [];
+  for (let idx = windowStartIdx; idx <= todayIdx; idx += 1) {
+    const date = studyDayIndexToDateKey(idx);
+    const log = logMap.get(date);
+    const count = log?.count ?? 0;
+    const newCount = log?.newCount ?? 0;
+    const reviewCount = Math.max(0, count - newCount);
+    const durationSec = durationMap.get(date) ?? 0;
+    runningCumulative += newCount;
+    days.push({
+      date,
+      count,
+      newCount,
+      reviewCount,
+      durationSec,
+      cumulativeCount: runningCumulative,
+    });
+  }
+
+  return {
+    totalDone,
+    totalStudied,
+    totalReviewActions,
+    dueNow,
+    activeReview,
+    todayDone,
+    todayNew,
+    todayReview,
+    todayDurationSec,
+    totalDurationSec,
+    totalStudyDays,
+    streakDays,
+    days,
+  };
 }
 
 export async function reviewWordState(
   db: D1Queryable,
-  params: { word: string; wordSlug?: string; grade: FsrsGrade },
+  params: {
+    word: string;
+    wordSlug?: string;
+    grade: FsrsGrade;
+    durationSec?: number;
+  },
 ): Promise<{
   wordLower: string;
   memory: IWordMemorySnapshot;
@@ -1079,11 +1143,16 @@ export async function reviewWordState(
         )
         .bind(wordLower, nowMs, memory.reps);
 
-  const studyDate = shanghaiDateKey(nowMs);
+  const studyDate = shanghaiStudyDateKey(nowMs);
   const studyLogStmt = db
     .prepare(
-      `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, firstAt, lastAt)
-       SELECT ?2, ?1, 1, 1, ?3, ?3
+      `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, isNew, firstAt, lastAt)
+       SELECT ?2, ?1, 1, 1,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM "StudyLog" s2
+                WHERE s2.wordLower = ?1 COLLATE NOCASE AND s2.studyDate < ?2
+              ) THEN 0 ELSE 1 END,
+              ?3, ?3
        WHERE changes() = 1
        ON CONFLICT(studyDate, wordLower) DO UPDATE SET
          actionCount = actionCount + 1,
@@ -1092,7 +1161,28 @@ export async function reviewWordState(
     )
     .bind(wordLower, studyDate, nowMs);
 
-  const batchRes = await db.batch([memoryStmt, studyLogStmt, doneWordStmt]);
+  const durSec = Math.max(
+    0,
+    Math.min(300, Math.trunc(params.durationSec ?? 0)),
+  );
+  const statements: D1PreparedStatement[] = [memoryStmt, studyLogStmt];
+  if (durSec > 0) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO "StudyDaily" (studyDate, durationSec, updatedAt)
+           SELECT ?1, ?2, ?3
+           WHERE changes() = 1
+           ON CONFLICT(studyDate) DO UPDATE SET
+             durationSec = durationSec + excluded.durationSec,
+             updatedAt = excluded.updatedAt`,
+        )
+        .bind(studyDate, durSec, nowMs),
+    );
+  }
+  statements.push(doneWordStmt);
+
+  const batchRes = await db.batch(statements);
   if ((batchRes[0].meta?.changes ?? 0) === 0) {
     throw new TRPCError({
       code: "CONFLICT",
@@ -1107,6 +1197,7 @@ export async function setWordDoneState(
   db: D1Queryable,
   wordSlug: string,
   done: boolean,
+  durationSec?: number,
 ): Promise<{
   wordSlug: string;
   wordLower: string;
@@ -1123,10 +1214,11 @@ export async function setWordDoneState(
 
   const wordLower = normalizeWordLower(wordRow.word);
   const now = Date.now();
-  const studyDate = shanghaiDateKey(now);
+  const studyDate = shanghaiStudyDateKey(now);
   if (done) {
     const dueAt = nextStudyDayStartMs(now, 30);
-    const batchRes = await db.batch([
+    const durSec = Math.max(0, Math.min(300, Math.trunc(durationSec ?? 0)));
+    const statements: D1PreparedStatement[] = [
       db
         .prepare(
           `INSERT INTO "WordMemory" (
@@ -1151,14 +1243,35 @@ export async function setWordDoneState(
         .bind(wordLower, dueAt, now),
       db
         .prepare(
-          `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, firstAt, lastAt)
-           SELECT ?1, ?2, 1, 0, ?3, ?3
+          `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, isNew, firstAt, lastAt)
+           SELECT ?1, ?2, 1, 0,
+                  CASE WHEN EXISTS (
+                    SELECT 1 FROM "StudyLog" s2
+                    WHERE s2.wordLower = ?2 COLLATE NOCASE AND s2.studyDate < ?1
+                  ) THEN 0 ELSE 1 END,
+                  ?3, ?3
            WHERE changes() = 1
            ON CONFLICT(studyDate, wordLower) DO UPDATE SET
              actionCount = actionCount + 1,
              lastAt = excluded.lastAt`,
         )
         .bind(studyDate, wordLower, now),
+    ];
+    if (durSec > 0) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO "StudyDaily" (studyDate, durationSec, updatedAt)
+             SELECT ?1, ?2, ?3
+             WHERE changes() = 1
+             ON CONFLICT(studyDate) DO UPDATE SET
+               durationSec = durationSec + excluded.durationSec,
+               updatedAt = excluded.updatedAt`,
+          )
+          .bind(studyDate, durSec, now),
+      );
+    }
+    statements.push(
       db
         .prepare(
           `INSERT INTO "DoneWord" (wordSlug, createdAt, updatedAt)
@@ -1166,7 +1279,8 @@ export async function setWordDoneState(
            ON CONFLICT(wordSlug) DO NOTHING`,
         )
         .bind(wordLower, now),
-    ]);
+    );
+    const batchRes = await db.batch(statements);
     let memoryRow = (batchRes[0].results?.[0] ?? null) as Record<
       string,
       unknown

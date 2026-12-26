@@ -35,6 +35,7 @@ export type IBooksWithProgress = {
   totalDone: number;
   totalDue: number;
   totalReview: number;
+  todayDone: number;
 };
 
 export type IWordRow = {
@@ -147,13 +148,24 @@ export type IWordBundle = IWordStaticBundle & {
 export type IStudyDay = {
   date: string;
   count: number;
+  newCount: number;
+  reviewCount: number;
+  durationSec: number;
+  cumulativeCount: number;
 };
 
 export type IStudyStats = {
   totalDone: number;
+  totalStudied: number;
+  totalReviewActions: number;
   dueNow: number;
   activeReview: number;
   todayDone: number;
+  todayNew: number;
+  todayReview: number;
+  todayDurationSec: number;
+  totalDurationSec: number;
+  totalStudyDays: number;
   streakDays: number;
   days: IStudyDay[];
 };

@@ -5,7 +5,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 import {
   BOOK_CATEGORIES,
+  type BookOrderFilter,
   getBookCategoryId,
+  getShuffledTwinSlug,
+  isShuffledBook,
   sortBooksNaturally,
 } from "~/common/bookCatalog";
 import { useProgress } from "~/common/progressContext";
@@ -27,6 +30,7 @@ export function ManageBooksModal() {
     () => BOOK_CATEGORIES[0].id,
   );
   const [filterText, setFilterText] = useState("");
+  const [orderFilter, setOrderFilter] = useState<BookOrderFilter>("all");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const starBooksRef = useRef(starBooks);
   const bookSlugRef = useRef(bookSlug);
@@ -49,6 +53,7 @@ export function ManageBooksModal() {
     setDraftSet(new Set(starBooksRef.current));
     setActiveCategory(getBookCategoryId(bookSlugRef.current));
     setFilterText("");
+    setOrderFilter("all");
     window.setTimeout(() => searchInputRef.current?.focus(), 0);
   }, [open]);
 
@@ -81,6 +86,11 @@ export function ManageBooksModal() {
     return map;
   }, [allBooks]);
 
+  const allSlugSet = useMemo(
+    () => new Set(allBooks.map((b) => b.slug)),
+    [allBooks],
+  );
+
   const orderedAllBooks = useMemo(
     () =>
       BOOK_CATEGORIES.flatMap((cat) => booksByCategory.get(cat.id) ?? []),
@@ -95,15 +105,28 @@ export function ManageBooksModal() {
     BOOK_CATEGORIES[0];
 
   const displayedBooks = useMemo(() => {
-    if (!isSearching) {
-      return booksByCategory.get(activeCategory) ?? [];
+    const base = !isSearching
+      ? (booksByCategory.get(activeCategory) ?? [])
+      : orderedAllBooks.filter(
+          (b) =>
+            b.name.toLowerCase().includes(trimmedQuery) ||
+            b.slug.toLowerCase().includes(trimmedQuery),
+        );
+    if (orderFilter === "shuffled") {
+      return base.filter((b) => isShuffledBook(b.slug));
     }
-    return orderedAllBooks.filter(
-      (b) =>
-        b.name.toLowerCase().includes(trimmedQuery) ||
-        b.slug.toLowerCase().includes(trimmedQuery),
-    );
-  }, [isSearching, booksByCategory, activeCategory, orderedAllBooks, trimmedQuery]);
+    if (orderFilter === "ordered") {
+      return base.filter((b) => !isShuffledBook(b.slug));
+    }
+    return base;
+  }, [
+    isSearching,
+    booksByCategory,
+    activeCategory,
+    orderedAllBooks,
+    trimmedQuery,
+    orderFilter,
+  ]);
 
   const allCategorySelected =
     displayedBooks.length > 0 &&
@@ -306,10 +329,10 @@ export function ManageBooksModal() {
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div
-              className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2.5"
               style={{ borderColor: "var(--border)" }}
             >
-              <span className="truncate text-[15px] font-semibold">
+              <span className="min-w-0 truncate text-[15px] font-semibold">
                 {isSearching ? "搜索结果" : activeCategoryMeta.label}
                 <span
                   className="wf-tabular ml-2 text-[13px] font-normal"
@@ -319,15 +342,41 @@ export function ManageBooksModal() {
                 </span>
               </span>
 
-              {!isSearching && displayedBooks.length > 0 ? (
-                <button
-                  type="button"
-                  className="wf-btn wf-btn-ghost h-8 px-2"
-                  onClick={toggleCurrentCategoryAll}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="wf-segmented"
+                  role="group"
+                  aria-label="词书顺序筛选"
                 >
-                  {allCategorySelected ? "取消本类" : "全选本类"}
-                </button>
-              ) : null}
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["shuffled", "仅乱序"],
+                      ["ordered", "仅正序"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className="px-2 sm:px-2.5"
+                      aria-pressed={orderFilter === val}
+                      onClick={() => setOrderFilter(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {!isSearching && displayedBooks.length > 0 ? (
+                  <button
+                    type="button"
+                    className="wf-btn wf-btn-ghost h-8 px-2"
+                    onClick={toggleCurrentCategoryAll}
+                  >
+                    {allCategorySelected ? "取消本类" : "全选本类"}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             <div className="wf-scroll flex-1">
@@ -342,6 +391,15 @@ export function ManageBooksModal() {
                 <ul>
                   {displayedBooks.map((book) => {
                     const checked = draftSet.has(book.slug);
+                    const shuffled = isShuffledBook(book.slug);
+                    const twinSlug = shuffled
+                      ? null
+                      : getShuffledTwinSlug(book.slug);
+                    const showOrderedBadge =
+                      !shuffled &&
+                      twinSlug !== null &&
+                      allSlugSet.has(twinSlug) &&
+                      !book.name.includes("正序");
                     return (
                       <li
                         key={book.slug}
@@ -372,13 +430,24 @@ export function ManageBooksModal() {
                             style={{ backgroundColor: "var(--surface-subtle)" }}
                           />
                           <div className="min-w-0 flex-1">
-                            <div
-                              className="truncate text-[15px] font-medium"
-                              style={{
-                                color: checked ? "var(--accent)" : "var(--fg)",
-                              }}
-                            >
-                              {book.name}
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className="truncate text-[15px] font-medium"
+                                style={{
+                                  color: checked ? "var(--accent)" : "var(--fg)",
+                                }}
+                              >
+                                {book.name}
+                              </span>
+                              {shuffled ? (
+                                <span className="wf-order-badge wf-order-badge-shuffled">
+                                  乱序
+                                </span>
+                              ) : showOrderedBadge ? (
+                                <span className="wf-order-badge wf-order-badge-ordered">
+                                  正序
+                                </span>
+                              ) : null}
                             </div>
                             <div
                               className="wf-tabular mt-0.5 text-[13px]"

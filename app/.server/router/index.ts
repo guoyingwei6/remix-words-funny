@@ -64,9 +64,15 @@ const loader = t.router({
 
 const action = t.router({
   setWordDone: p.public
-    .input(z.object({ wordSlug: z.string().min(1), done: z.boolean() }))
+    .input(
+      z.object({
+        wordSlug: z.string().min(1),
+        done: z.boolean(),
+        durationSec: z.number().int().min(0).max(300).optional(),
+      }),
+    )
     .mutation(({ ctx, input }) =>
-      setWordDoneState(ctx.d1, input.wordSlug, input.done),
+      setWordDoneState(ctx.d1, input.wordSlug, input.done, input.durationSec),
     ),
   reviewWord: p.public
     .input(
@@ -74,6 +80,7 @@ const action = t.router({
         word: z.string().trim().min(1),
         wordSlug: z.string().trim().min(1).optional(),
         grade: z.enum(["again", "hard", "good"]),
+        durationSec: z.number().int().min(0).max(300).optional(),
       }),
     )
     .mutation(({ ctx, input }) =>
@@ -81,6 +88,7 @@ const action = t.router({
         word: input.word,
         wordSlug: input.wordSlug,
         grade: input.grade,
+        durationSec: input.durationSec,
       }),
     ),
   starBook: p.public

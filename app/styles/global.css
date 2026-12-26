@@ -88,6 +88,7 @@
   --heat-2: #87A7EE;
   --heat-3: #3D68C8;
   --heat-4: #1B3B8B;
+  --chart-review: #4E74CC;
 
   --font-serif: "Merriweather", Georgia, "Songti SC", serif;
   --font-sans: "Schibsted Grotesk", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -122,6 +123,7 @@ html.dark {
   --heat-2: #2E529B;
   --heat-3: #4E81E6;
   --heat-4: #75A4FF;
+  --chart-review: #4A7BD9;
   --shadow-overlay: 0 22px 48px -18px rgba(0, 0, 0, 0.64);
   --shadow-segment: 0 1px 2px rgba(0, 0, 0, 0.38);
 }
@@ -395,6 +397,36 @@ html.dark {
     line-height: 1;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+
+  .wf-order-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .wf-order-badge-shuffled {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .wf-order-badge-ordered {
+    border-color: var(--border);
+    background-color: var(--surface-subtle);
+    color: var(--muted);
+  }
+
+  .wf-row-selected .wf-order-badge-shuffled,
+  .wf-row-selected .wf-order-badge-ordered {
+    background-color: var(--surface);
   }
 
   .wf-atlas-thumb {
