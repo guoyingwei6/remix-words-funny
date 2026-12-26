@@ -960,13 +960,6 @@ export function StatsModal({
                         type="button"
                         className="wf-tabular px-2 sm:px-2.5"
                         aria-pressed={chartRange === range}
-                        title={
-                          range === "all"
-                            ? stats?.firstStudyDate
-                              ? `自首条学习记录日 ${stats.firstStudyDate} 起算`
-                              : "自首次背词当日起自动累计"
-                            : undefined
-                        }
                         onClick={() => setChartRange(range)}
                       >
                         {range === "all" ? "全部" : `${range}天`}
@@ -1054,7 +1047,7 @@ export function StatsModal({
                       {statsQuery.isError
                         ? "趋势图暂不可用"
                         : stats
-                          ? "尚无学习记录，首次背词当日起自动作为第 1 天累计"
+                          ? "暂无学习记录"
                           : "加载中"}
                     </span>
                   )}
@@ -1283,15 +1276,6 @@ export function StatsModal({
                             </span>
                           ) : null}
                         </div>
-                        {chartRange === "all" ? (
-                          <div
-                            className="wf-tabular mt-1.5 text-[11px]"
-                            style={{ color: "var(--muted)" }}
-                          >
-                            统计起点：首条学习记录日 {visibleDays[0].date}（共{" "}
-                            {visibleDays.length} 天 · 东八区 04:00 换日）
-                          </div>
-                        ) : null}
                       </div>
                     </div>
                   </div>

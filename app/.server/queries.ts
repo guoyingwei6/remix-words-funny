@@ -887,7 +887,6 @@ export async function searchWords(
 
 const STUDY_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MIN_VALID_STUDY_DATE = "2020-01-01";
-const MAX_SERIES_LOOKBACK_DAYS = 3650;
 
 function studyDateKeyToDayIndex(dateKey: string): number | null {
   const match = STUDY_DATE_RE.exec(dateKey);
@@ -995,14 +994,11 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   }
 
   const defaultWindowStartIdx = todayIdx - 185;
-  const minAllowedIdx = todayIdx - MAX_SERIES_LOOKBACK_DAYS;
   const rawFirstIdx = firstStudyDate
     ? studyDateKeyToDayIndex(firstStudyDate)
     : null;
   const clampedFirstIdx =
-    rawFirstIdx !== null
-      ? Math.max(minAllowedIdx, Math.min(todayIdx, rawFirstIdx))
-      : null;
+    rawFirstIdx !== null ? Math.min(todayIdx, rawFirstIdx) : null;
   const seriesStartIdx =
     clampedFirstIdx !== null
       ? Math.min(defaultWindowStartIdx, clampedFirstIdx)
