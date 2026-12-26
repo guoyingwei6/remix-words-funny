@@ -211,6 +211,8 @@ export type IStudyStats = {
   totalDurationSec: number;
   totalStudyDays: number;
   streakDays: number;
+  /** Earliest valid study date (YYYY-MM-DD, UTC+8 04:00 boundary) in D1 StudyLog/StudyDaily; null when no study records exist yet (fork-friendly, zero hardcoded launch date). */
+  firstStudyDate: string | null;
   days: IStudyDay[];
 };
 

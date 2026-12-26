@@ -885,12 +885,38 @@ export async function searchWords(
   };
 }
 
+const STUDY_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MIN_VALID_STUDY_DATE = "2020-01-01";
+const MAX_SERIES_LOOKBACK_DAYS = 3650;
+
+function studyDateKeyToDayIndex(dateKey: string): number | null {
+  const match = STUDY_DATE_RE.exec(dateKey);
+  if (!match) return null;
+  return Math.floor(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / DAY_MS,
+  );
+}
+
+function pickEarliestStudyDate(
+  current: string | null,
+  date: string,
+  todayKey: string,
+): string | null {
+  if (
+    STUDY_DATE_RE.test(date) &&
+    date >= MIN_VALID_STUDY_DATE &&
+    date <= todayKey &&
+    (current === null || date < current)
+  ) {
+    return date;
+  }
+  return current;
+}
+
 export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   const nowMs = Date.now();
   const todayIdx = shanghaiStudyDayIndex(nowMs);
   const todayKey = studyDayIndexToDateKey(todayIdx);
-  const windowStartIdx = todayIdx - 185;
-  const windowStartKey = studyDayIndexToDateKey(windowStartIdx);
 
   const batch = await db.batch([
     db
@@ -925,10 +951,12 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   const dueNow = Number(totals?.dueNow ?? 0);
   const activeReview = Number(totals?.activeReview ?? 0);
 
+  // Derive firstStudyDate dynamically from D1 so forked deployments automatically
+  // start from their own first study day with zero hardcoded launch date.
+  let firstStudyDate: string | null = null;
   let totalStudyDays = 0;
   let totalStudied = 0;
   let totalReviewActions = 0;
-  let runningCumulative = 0;
   const logMap = new Map<string, { count: number; newCount: number }>();
 
   for (const r of (batch[1].results ?? []) as Array<{
@@ -941,12 +969,12 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
     const count = Number(r.count ?? 0);
     const newCount = Number(r.newCount ?? 0);
     const reviewActions = Number(r.reviewActions ?? 0);
-    if (count > 0) totalStudyDays += 1;
+    if (count > 0) {
+      totalStudyDays += 1;
+      firstStudyDate = pickEarliestStudyDate(firstStudyDate, date, todayKey);
+    }
     totalStudied += newCount;
     totalReviewActions += reviewActions;
-    if (date < windowStartKey) {
-      runningCumulative += newCount;
-    }
     logMap.set(date, { count, newCount });
   }
 
@@ -959,8 +987,33 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   }>) {
     const date = String(r.date);
     const durationSec = Number(r.durationSec ?? 0);
+    if (durationSec > 0) {
+      firstStudyDate = pickEarliestStudyDate(firstStudyDate, date, todayKey);
+    }
     totalDurationSec += durationSec;
     durationMap.set(date, durationSec);
+  }
+
+  const defaultWindowStartIdx = todayIdx - 185;
+  const minAllowedIdx = todayIdx - MAX_SERIES_LOOKBACK_DAYS;
+  const rawFirstIdx = firstStudyDate
+    ? studyDateKeyToDayIndex(firstStudyDate)
+    : null;
+  const clampedFirstIdx =
+    rawFirstIdx !== null
+      ? Math.max(minAllowedIdx, Math.min(todayIdx, rawFirstIdx))
+      : null;
+  const seriesStartIdx =
+    clampedFirstIdx !== null
+      ? Math.min(defaultWindowStartIdx, clampedFirstIdx)
+      : defaultWindowStartIdx;
+  const seriesStartKey = studyDayIndexToDateKey(seriesStartIdx);
+
+  let runningCumulative = 0;
+  for (const [date, log] of logMap) {
+    if (date < seriesStartKey) {
+      runningCumulative += log.newCount;
+    }
   }
 
   const todayLog = logMap.get(todayKey);
@@ -978,7 +1031,7 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
   }
 
   const days: IStudyDay[] = [];
-  for (let idx = windowStartIdx; idx <= todayIdx; idx += 1) {
+  for (let idx = seriesStartIdx; idx <= todayIdx; idx += 1) {
     const date = studyDayIndexToDateKey(idx);
     const log = logMap.get(date);
     const count = log?.count ?? 0;
@@ -1009,6 +1062,7 @@ export async function getStudyStats(db: D1Queryable): Promise<IStudyStats> {
     totalDurationSec,
     totalStudyDays,
     streakDays,
+    firstStudyDate,
     days,
   };
 }

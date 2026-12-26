@@ -10,7 +10,7 @@ import type { AppTheme } from "~/hooks/useAppTheme";
 
 type ModalTab = "stats" | "prefs";
 type ChartMetric = "daily" | "cumulative" | "duration";
-type ChartRange = 14 | 30 | 90;
+type ChartRange = 14 | 30 | 90 | "all";
 
 const TOTAL_WEEKS = 26;
 const HEAT_CELL = 15;
@@ -121,7 +121,7 @@ export function StatsModal({
   const queryClient = useQueryClient();
   const [nowMs, setNowMs] = useState<number>(() => 0);
   const [activeTab, setActiveTab] = useState<ModalTab>("stats");
-  const [chartMetric, setChartMetric] = useState<ChartMetric>("daily");
+  const [chartMetric, setChartMetric] = useState<ChartMetric>("cumulative");
   const [chartRange, setChartRange] = useState<ChartRange>(30);
   const [selectedHeatDate, setSelectedHeatDate] = useState<string | null>(null);
   const [selectedChartDate, setSelectedChartDate] = useState<string | null>(
@@ -327,10 +327,16 @@ export function StatsModal({
     : null;
   const activeHeatDay = activeHeatCell?.day ?? null;
 
-  const visibleDays = useMemo(
-    () => (statsQuery.data?.days ?? []).slice(-chartRange),
-    [statsQuery.data?.days, chartRange],
-  );
+  const visibleDays = useMemo(() => {
+    const allDays = statsQuery.data?.days ?? [];
+    if (chartRange !== "all") {
+      return allDays.slice(-chartRange);
+    }
+    const firstDate = statsQuery.data?.firstStudyDate;
+    if (!firstDate) return [];
+    const startIdx = allDays.findIndex((d) => d.date >= firstDate);
+    return startIdx >= 0 ? allDays.slice(startIdx) : allDays;
+  }, [statsQuery.data?.days, statsQuery.data?.firstStudyDate, chartRange]);
 
   const activeChartIndex = useMemo(() => {
     if (visibleDays.length === 0) return -1;
@@ -354,6 +360,7 @@ export function StatsModal({
         yMidLabel: "1",
         yBottomLabel: "0",
         firstCum: 0,
+        startBaseCum: 0,
         lastCum: 0,
         netGain: 0,
         rangeTotalDurationSec: 0,
@@ -365,7 +372,11 @@ export function StatsModal({
 
     const firstCum = safeNonNegative(visibleDays[0].cumulativeCount);
     const lastCum = safeNonNegative(visibleDays[len - 1].cumulativeCount);
-    const netGain = Math.max(0, lastCum - firstCum);
+    const startBaseCum = Math.max(
+      0,
+      firstCum - safeNonNegative(visibleDays[0].newCount),
+    );
+    const netGain = Math.max(0, lastCum - startBaseCum);
     const rangeTotalDurationSec = visibleDays.reduce(
       (sum, d) => sum + safeNonNegative(d.durationSec),
       0,
@@ -389,6 +400,7 @@ export function StatsModal({
         yMidLabel: String(yMax / 2),
         yBottomLabel: "0",
         firstCum,
+        startBaseCum,
         lastCum,
         netGain,
         rangeTotalDurationSec,
@@ -412,6 +424,7 @@ export function StatsModal({
         yMidLabel: `${yMax / 2}分`,
         yBottomLabel: "0",
         firstCum,
+        startBaseCum,
         lastCum,
         netGain,
         rangeTotalDurationSec,
@@ -476,6 +489,7 @@ export function StatsModal({
       yMidLabel: String(Math.round((yMin + yMax) / 2)),
       yBottomLabel: String(yMin),
       firstCum,
+      startBaseCum,
       lastCum,
       netGain,
       rangeTotalDurationSec,
@@ -632,15 +646,24 @@ export function StatsModal({
     heatmap.cells[heatmap.cells.length - 1]?.day.date ??
     "";
 
-  const midIdx =
-    visibleDays.length >= 3 ? Math.floor((visibleDays.length - 1) / 2) : -1;
-  const slotW = visibleDays.length > 0 ? 100 / visibleDays.length : 100;
+  const dayCount = visibleDays.length;
+  const midIdx = dayCount >= 3 ? Math.floor((dayCount - 1) / 2) : -1;
+  const slotW = dayCount > 0 ? 100 / dayCount : 100;
   const barW =
-    chartRange <= 14
-      ? slotW * 0.56
-      : chartRange <= 30
+    dayCount <= 14
+      ? Math.min(8, slotW * 0.56)
+      : dayCount <= 30
         ? slotW * 0.62
-        : Math.max(0.45, slotW * 0.72);
+        : dayCount <= 90
+          ? Math.max(0.45, slotW * 0.72)
+          : Math.max(0.18, slotW * 0.76);
+  const showFullYearDate =
+    chartRange === "all" ||
+    (dayCount >= 2 &&
+      visibleDays[0].date.slice(0, 4) !==
+        visibleDays[dayCount - 1].date.slice(0, 4));
+  const formatTrendDate = (dateKey: string) =>
+    showFullYearDate ? dateKey : formatMonthDay(dateKey);
 
   return (
     <div
@@ -909,8 +932,8 @@ export function StatsModal({
                   >
                     {(
                       [
-                        ["daily", "每日背词"],
                         ["cumulative", "累计曲线"],
+                        ["daily", "每日背词"],
                         ["duration", "每日时长"],
                       ] as const
                     ).map(([val, label]) => (
@@ -931,15 +954,22 @@ export function StatsModal({
                     role="group"
                     aria-label="趋势图范围"
                   >
-                    {([14, 30, 90] as const).map((days) => (
+                    {([14, 30, 90, "all"] as const).map((range) => (
                       <button
-                        key={days}
+                        key={range}
                         type="button"
                         className="wf-tabular px-2 sm:px-2.5"
-                        aria-pressed={chartRange === days}
-                        onClick={() => setChartRange(days)}
+                        aria-pressed={chartRange === range}
+                        title={
+                          range === "all"
+                            ? stats?.firstStudyDate
+                              ? `自首条学习记录日 ${stats.firstStudyDate} 起算`
+                              : "自首次背词当日起自动累计"
+                            : undefined
+                        }
+                        onClick={() => setChartRange(range)}
                       >
-                        {days}天
+                        {range === "all" ? "全部" : `${range}天`}
                       </button>
                     ))}
                   </div>
@@ -954,7 +984,7 @@ export function StatsModal({
                     chartMetric === "daily" ? (
                       <>
                         <span className="wf-tabular">
-                          {formatMonthDay(activeChartDay.date)}：已背{" "}
+                          {formatTrendDate(activeChartDay.date)}：已背{" "}
                           <strong
                             className="font-semibold"
                             style={{ color: "var(--fg)" }}
@@ -986,7 +1016,7 @@ export function StatsModal({
                     ) : chartMetric === "cumulative" ? (
                       <>
                         <span className="wf-tabular">
-                          {formatMonthDay(activeChartDay.date)}：累计{" "}
+                          {formatTrendDate(activeChartDay.date)}：累计{" "}
                           <strong
                             className="font-semibold"
                             style={{ color: "var(--fg)" }}
@@ -996,14 +1026,14 @@ export function StatsModal({
                           词
                         </span>
                         <span className="wf-tabular">
-                          {chartScale.firstCum} → {chartScale.lastCum} 词（净增 +
-                          {chartScale.netGain} 词）
+                          {chartScale.startBaseCum} → {chartScale.lastCum}{" "}
+                          词（净增 +{chartScale.netGain} 词）
                         </span>
                       </>
                     ) : (
                       <>
                         <span className="wf-tabular">
-                          {formatMonthDay(activeChartDay.date)}：专注{" "}
+                          {formatTrendDate(activeChartDay.date)}：专注{" "}
                           <strong
                             className="font-semibold"
                             style={{ color: "var(--fg)" }}
@@ -1020,7 +1050,13 @@ export function StatsModal({
                       </>
                     )
                   ) : (
-                    <span>{statsQuery.isError ? "趋势图暂不可用" : "加载中"}</span>
+                    <span>
+                      {statsQuery.isError
+                        ? "趋势图暂不可用"
+                        : stats
+                          ? "尚无学习记录，首次背词当日起自动作为第 1 天累计"
+                          : "加载中"}
+                    </span>
                   )}
                 </div>
 
@@ -1233,20 +1269,29 @@ export function StatsModal({
                           style={{ color: "var(--muted)" }}
                           aria-hidden="true"
                         >
-                          <span>{formatMonthDay(visibleDays[0].date)}</span>
+                          <span>{formatTrendDate(visibleDays[0].date)}</span>
                           {midIdx > 0 && midIdx < visibleDays.length - 1 ? (
                             <span>
-                              {formatMonthDay(visibleDays[midIdx].date)}
+                              {formatTrendDate(visibleDays[midIdx].date)}
                             </span>
                           ) : null}
                           {visibleDays.length >= 2 ? (
                             <span>
-                              {formatMonthDay(
+                              {formatTrendDate(
                                 visibleDays[visibleDays.length - 1].date,
                               )}
                             </span>
                           ) : null}
                         </div>
+                        {chartRange === "all" ? (
+                          <div
+                            className="wf-tabular mt-1.5 text-[11px]"
+                            style={{ color: "var(--muted)" }}
+                          >
+                            统计起点：首条学习记录日 {visibleDays[0].date}（共{" "}
+                            {visibleDays.length} 天 · 东八区 04:00 换日）
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>
