@@ -6,7 +6,7 @@
 
 | 方面         | 上游版本                                         | 本 Serverless 版本                                                             |
 | ------------ | ------------------------------------------------ | ------------------------------------------------------------------------------ |
-| 部署方式     | Node.js 服务，通过 Docker 或 PM2 部署            | Cloudflare Workers + Static Assets，一条 Wrangler 命令部署                     |
+| 部署方式     | Node.js 服务，通过 Docker 或 PM2 部署            | Cloudflare Workers + Static Assets，支持绑定 GitHub 分支自动构建部署（Workers Builds）或 Wrangler 部署 |
 | 数据库       | PostgreSQL                                       | Cloudflare D1（SQLite），无需单独维护数据库服务                                |
 | 使用定位     | 带账号和社区互动的多用户网站                     | 一套部署共享一份进度，优先服务个人使用                                         |
 | 访问保护     | 站内邮箱验证码、JWT 和用户系统，需要邮件服务     | 应用内部无账号；可选 Cloudflare Access 邮箱一次性 PIN，无需保存密码或配置 SMTP |
@@ -62,7 +62,7 @@
 需要：
 
 - Node.js 22 LTS（推荐；实测 Wrangler 4.51 在 Node 22 / 25 下均可正常构建部署）
-- pnpm
+- pnpm 10+（仓库 `pnpm-workspace.yaml` 使用 pnpm 10/11 字段，实测 `pnpm@11.16.0`）
 - 一个 Cloudflare 账号
 - Wrangler 登录状态：`pnpm exec wrangler login`
 
@@ -242,21 +242,39 @@ pnpm dev
 
 ## 构建和部署
 
-先运行完整检查：
+本地提交前可运行完整非上线检查（类型检查、SSR/前端构建与 Wrangler 打包预检，不会改动线上环境）：
 
 ```bash
-pnpm typecheck
-pnpm build:app
-pnpm exec wrangler deploy --dry-run
+pnpm check
 ```
 
-正式部署：
+### 方式一：绑定 GitHub 自动构建部署（Cloudflare Workers Builds，推荐）
+
+首次按上文替换好自己账号的 `wrangler.jsonc`（`database_id`、自定义域名 `routes` 等）并完成 D1 建表与词库导入后，推荐接入 Cloudflare 原生 Git 自动构建，以 GitHub 分支作为唯一事实源：
+
+1. 在 Cloudflare 控制台打开对应 Worker（或新建 Worker 时直接选择导入 Git 仓库）→ **Settings → Builds → Connect**，关联 GitHub 仓库并将生产分支设为 `serverless`。
+2. 构建与环境变量按如下填写：
+   - **Build command**：`pnpm run build`
+   - **Deploy command**：`pnpm exec wrangler deploy`
+   - **Build variables**：添加 `PNPM_VERSION = 11.16.0`（Workers Builds 默认镜像自带 `pnpm@9.x`，无法解析本仓库 `pnpm-workspace.yaml` 中的 `allowBuilds` 等 pnpm 10/11 字段）
+   - **Previews**（非生产分支预览）：单人共用同一个生产 D1 时建议关闭，避免其他分支误触发构建
+3. 绑定完成后，后续日常修改无需再在本机执行 `wrangler deploy`，只需提交并推送到 GitHub `serverless` 分支：
+
+```bash
+git push origin serverless
+```
+
+Cloudflare Workers Builds 会自动拉取最新提交、执行类型检查与构建并更新线上 Worker 版本；除非数据库表结构或词库本身发生变化，自动部署不会触碰既有 D1 学习进度与 R2 媒体分片，也无需重复执行数据库迁移和词库导入。
+
+### 方式二：命令行手动部署（仅首次建站或未绑定 Git 时）
+
+若尚未配置 GitHub 自动构建，可在确认 `wrangler.jsonc` 中的 `database_id` 与域名配置已替换为自有资源后，执行：
 
 ```bash
 pnpm deploy
 ```
 
-部署前还要把 `wrangler.jsonc` 中的自定义域名改成你自己的域名，或者暂时删除 `routes` 配置并使用 Worker 默认地址。部署完成后，Wrangler 会输出实际生效的路由。以后更新代码只需要重新执行 `pnpm deploy`；除非数据库结构或词库改变，不必重复迁移和导入。
+注：一旦已启用方式一的 GitHub 自动构建，请统一通过 `git push` 发布，不要混用本机 `pnpm deploy` / `wrangler deploy` 绕过 GitHub 直推线上，以免两端版本不一致。
 
 ## 可选：只允许自己的邮箱访问
 
