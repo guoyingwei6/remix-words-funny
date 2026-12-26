@@ -205,6 +205,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   >(() => new Set());
   const flashRoundRemovedSlugsRef = useRef<Set<string>>(flashRoundRemovedSlugs);
   flashRoundRemovedSlugsRef.current = flashRoundRemovedSlugs;
+  const [isFlashFocused, setIsFlashFocused] = useState(false);
 
   const ensureActiveBufferDay = useCallback((now: number) => {
     const todayKey = shanghaiStudyDateKey(now);
@@ -363,6 +364,32 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const flashRevealed =
     Boolean(effectiveSelectedSlug) &&
     revealedFlashSlug === effectiveSelectedSlug;
+  const hideTopChrome =
+    viewMode === "flashcard" &&
+    isFlashFocused &&
+    Boolean(selectedItem) &&
+    !isSearchOpen;
+
+  useEffect(() => {
+    if (viewMode !== "flashcard") {
+      if (isFlashFocused) setIsFlashFocused(false);
+      return;
+    }
+    const trulyEmpty =
+      activeItems.length === 0 &&
+      !activeListQuery.isFetching &&
+      (!activeListQuery.hasNextPage || activeListQuery.isFetchNextPageError);
+    if (trulyEmpty && isFlashFocused) {
+      setIsFlashFocused(false);
+    }
+  }, [
+    viewMode,
+    isFlashFocused,
+    activeItems.length,
+    activeListQuery.isFetching,
+    activeListQuery.hasNextPage,
+    activeListQuery.isFetchNextPageError,
+  ]);
 
   const liveTabTotal =
     listTab === ListTabType.ALL
@@ -887,6 +914,9 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
+      if (viewMode === "flashcard" && !isSearchOpen) {
+        setIsFlashFocused(true);
+      }
       const taken = nextDone ? takeActiveDurationSec() : null;
       const durationSec = taken?.sec ?? 0;
       const durationDate = taken?.durationDate ?? "";
@@ -972,6 +1002,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     },
     [
       isSearching,
+      isSearchOpen,
+      viewMode,
       listTab,
       effectiveSelectedSlug,
       revealedFlashSlug,
@@ -1023,6 +1055,9 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       }
       if (advanceInFlashcard) {
         advanceAfterRemoval(item, autoRemoved, opId);
+      }
+      if (viewMode === "flashcard" && !isSearchOpen) {
+        setIsFlashFocused(true);
       }
       const { sec: durationSec, durationDate } = takeActiveDurationSec();
       const tokenPromise: Promise<IWordUndoPayload | null> = reviewWordAsync({
@@ -1115,6 +1150,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     },
     [
       isSearching,
+      isSearchOpen,
+      viewMode,
       listTab,
       effectiveSelectedSlug,
       revealedFlashSlug,
@@ -1406,6 +1443,10 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           setIsSearchOpen(false);
           return;
         }
+        if (viewMode === "flashcard" && isFlashFocused) {
+          setIsFlashFocused(false);
+          return;
+        }
         return;
       }
 
@@ -1420,6 +1461,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
 
       if (e.key === "/") {
         e.preventDefault();
+        if (isFlashFocused) setIsFlashFocused(false);
         setIsSearchOpen(true);
         window.setTimeout(() => searchRef.current?.focus(), 0);
         return;
@@ -1487,8 +1529,13 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         if (!selectedItem) return;
         e.preventDefault();
         markStudyActivity();
-        if (viewMode === "flashcard" && !flashRevealed) {
-          setRevealedFlashSlug(effectiveSelectedSlug);
+        if (viewMode === "flashcard") {
+          if (!isSearchOpen) {
+            setIsFlashFocused(true);
+          }
+          if (!flashRevealed) {
+            setRevealedFlashSlug(effectiveSelectedSlug);
+          }
         } else if (hideMeaning) {
           setRevealedSlugs((prev) => {
             const next = new Set(prev);
@@ -1515,6 +1562,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     isDesktop,
     isWordDrawerOpen,
     isSearchOpen,
+    isFlashFocused,
     moveSelection,
     selectedItem,
     effectiveSelectedSlug,
@@ -1551,136 +1599,140 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       className="wf-app-shell flex flex-col overflow-hidden"
       style={{ backgroundColor: "var(--bg)", color: "var(--fg)" }}
     >
-      {/* Top compact workspace bar */}
-      <header
-        className="shrink-0 border-b"
-        style={{
-          backgroundColor: "var(--surface)",
-          borderColor: "var(--border)",
-        }}
-      >
-        <div className="flex h-14 items-center justify-between gap-2 px-2.5 min-[640px]:gap-3 min-[640px]:px-3 min-[960px]:px-5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              className="wf-btn h-9 min-w-0 shrink px-2 min-[640px]:px-2.5"
-              onClick={() => setIsBooksDrawerOpen(true)}
-              aria-label="切换词书"
-            >
-              <BookOpen size={15} strokeWidth={1.7} aria-hidden="true" />
-              <span className="max-w-[92px] truncate min-[640px]:max-w-[220px]">
-                {bookName}
-              </span>
-            </button>
+      {!hideTopChrome ? (
+        <>
+          {/* Top compact workspace bar */}
+          <header
+            className="shrink-0 border-b"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--border)",
+            }}
+          >
+            <div className="flex h-14 items-center justify-between gap-2 px-2.5 min-[640px]:gap-3 min-[640px]:px-3 min-[960px]:px-5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <button
+                  type="button"
+                  className="wf-btn h-9 min-w-0 shrink px-2 min-[640px]:px-2.5"
+                  onClick={() => setIsBooksDrawerOpen(true)}
+                  aria-label="切换词书"
+                >
+                  <BookOpen size={15} strokeWidth={1.7} aria-hidden="true" />
+                  <span className="max-w-[92px] truncate min-[640px]:max-w-[220px]">
+                    {bookName}
+                  </span>
+                </button>
 
-            <div className="hidden items-center gap-2.5 min-[640px]:flex">
-              <div
-                className="h-[4px] w-20 overflow-hidden rounded-full min-[960px]:w-28"
-                style={{ backgroundColor: "var(--surface-subtle)" }}
-                aria-hidden="true"
-              >
-                <div
-                  className="h-full transition-[width] duration-200 ease-[var(--ease-out)]"
-                  style={{
-                    width: `${progressPct}%`,
-                    backgroundColor: "var(--accent)",
-                  }}
-                />
+                <div className="hidden items-center gap-2.5 min-[640px]:flex">
+                  <div
+                    className="h-[4px] w-20 overflow-hidden rounded-full min-[960px]:w-28"
+                    style={{ backgroundColor: "var(--surface-subtle)" }}
+                    aria-hidden="true"
+                  >
+                    <div
+                      className="h-full transition-[width] duration-200 ease-[var(--ease-out)]"
+                      style={{
+                        width: `${progressPct}%`,
+                        backgroundColor: "var(--accent)",
+                      }}
+                    />
+                  </div>
+                  <span
+                    className="wf-tabular text-[13px] whitespace-nowrap"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    {doneCount} / {wordsCount}
+                  </span>
+                </div>
               </div>
-              <span
-                className="wf-tabular text-[13px] whitespace-nowrap"
-                style={{ color: "var(--muted)" }}
-              >
-                {doneCount} / {wordsCount}
-              </span>
-            </div>
-          </div>
 
-          <div className="flex shrink-0 items-center gap-1 min-[640px]:gap-1.5">
-            <button
-              type="button"
-              className="wf-btn wf-tabular hidden h-8 px-2.5 min-[640px]:inline-flex"
-              style={
-                todayDone > 0
-                  ? {
-                      color: "var(--fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--accent) 24%, var(--border))",
+              <div className="flex shrink-0 items-center gap-1 min-[640px]:gap-1.5">
+                <button
+                  type="button"
+                  className="wf-btn wf-tabular hidden h-8 px-2.5 min-[640px]:inline-flex"
+                  style={
+                    todayDone > 0
+                      ? {
+                          color: "var(--fg)",
+                          borderColor:
+                            "color-mix(in srgb, var(--accent) 24%, var(--border))",
+                        }
+                      : {
+                          color: "var(--muted)",
+                        }
+                  }
+                  aria-label={`今日已背 ${todayDone} 词，点击查看统计`}
+                  title="查看学习统计"
+                  onClick={() => setIsStatsModalOpen(true)}
+                >
+                  {`今日 ${todayDone}`}
+                </button>
+
+                {totalDue > 0 ? (
+                  <button
+                    type="button"
+                    className={`wf-btn wf-tabular hidden h-8 px-2.5 min-[640px]:inline-flex ${
+                      !isSearching &&
+                      listTab === ListTabType.DUE &&
+                      dueScope === "all"
+                        ? "wf-btn-primary"
+                        : ""
+                    }`}
+                    style={
+                      !isSearching &&
+                      listTab === ListTabType.DUE &&
+                      dueScope === "all"
+                        ? undefined
+                        : {
+                            color: "var(--accent)",
+                            borderColor:
+                              "color-mix(in srgb, var(--accent) 32%, var(--border))",
+                          }
                     }
-                  : {
-                      color: "var(--muted)",
-                    }
-              }
-              aria-label={`今日已背 ${todayDone} 词，点击查看统计`}
-              title="查看学习统计"
-              onClick={() => setIsStatsModalOpen(true)}
-            >
-              {`今日 ${todayDone}`}
-            </button>
+                    aria-label={`查看全库 ${totalDue} 个待复习单词`}
+                    onClick={() => {
+                      setSearchInput("");
+                      setIsSearchOpen(false);
+                      setDueCutoffMs(Date.now());
+                      setRevealedFlashSlug(null);
+                      setListTab(ListTabType.DUE);
+                      setDueScope("all");
+                    }}
+                  >
+                    {`待复习 ${totalDue}`}
+                  </button>
+                ) : null}
 
-            {totalDue > 0 ? (
-              <button
-                type="button"
-                className={`wf-btn wf-tabular hidden h-8 px-2.5 min-[640px]:inline-flex ${
-                  !isSearching &&
-                  listTab === ListTabType.DUE &&
-                  dueScope === "all"
-                    ? "wf-btn-primary"
-                    : ""
-                }`}
-                style={
-                  !isSearching &&
-                  listTab === ListTabType.DUE &&
-                  dueScope === "all"
-                    ? undefined
-                    : {
-                        color: "var(--accent)",
-                        borderColor:
-                          "color-mix(in srgb, var(--accent) 32%, var(--border))",
-                      }
-                }
-                aria-label={`查看全库 ${totalDue} 个待复习单词`}
-                onClick={() => {
-                  setSearchInput("");
-                  setIsSearchOpen(false);
-                  setDueCutoffMs(Date.now());
-                  setRevealedFlashSlug(null);
-                  setListTab(ListTabType.DUE);
-                  setDueScope("all");
-                }}
-              >
-                {`待复习 ${totalDue}`}
-              </button>
-            ) : null}
+                <button
+                  type="button"
+                  className={`wf-icon-btn h-8 w-8 min-[640px]:h-[34px] min-[640px]:w-[34px] ${isSearchOpen ? "wf-icon-btn-active" : ""}`}
+                  aria-label="搜索单词"
+                  title="搜索单词 (/)"
+                  onClick={() => setIsSearchOpen((v) => !v)}
+                >
+                  <Search size={17} strokeWidth={1.7} />
+                </button>
 
-            <button
-              type="button"
-              className={`wf-icon-btn h-8 w-8 min-[640px]:h-[34px] min-[640px]:w-[34px] ${isSearchOpen ? "wf-icon-btn-active" : ""}`}
-              aria-label="搜索单词"
-              title="搜索单词 (/)"
-              onClick={() => setIsSearchOpen((v) => !v)}
-            >
-              <Search size={17} strokeWidth={1.7} />
-            </button>
-
-            <button
-              type="button"
-              className={`wf-icon-btn h-8 w-8 min-[640px]:h-[34px] min-[640px]:w-[34px] ${hideMeaning ? "wf-icon-btn-active" : ""}`}
-              aria-label={hideMeaning ? "显示释义" : "遮罩自测"}
-              aria-pressed={hideMeaning}
-              title={hideMeaning ? "显示列表释义 (H)" : "遮罩释义自测 (H)"}
-              onClick={() => {
-                markStudyActivity();
-                setHideMeaning((prev) => !prev);
-                setRevealedSlugs(new Set());
-              }}
-            >
-              {hideMeaning ? (
-                <EyeOff size={17} strokeWidth={1.7} />
-              ) : (
-                <Eye size={17} strokeWidth={1.7} />
-              )}
-            </button>
+                {viewMode === "list" ? (
+                  <button
+                    type="button"
+                    className={`wf-icon-btn h-8 w-8 min-[640px]:h-[34px] min-[640px]:w-[34px] ${hideMeaning ? "wf-icon-btn-active" : ""}`}
+                    aria-label={hideMeaning ? "显示释义" : "遮罩自测"}
+                    aria-pressed={hideMeaning}
+                    title={hideMeaning ? "显示列表释义 (H)" : "遮罩释义自测 (H)"}
+                    onClick={() => {
+                      markStudyActivity();
+                      setHideMeaning((prev) => !prev);
+                      setRevealedSlugs(new Set());
+                    }}
+                  >
+                    {hideMeaning ? (
+                      <EyeOff size={17} strokeWidth={1.7} />
+                    ) : (
+                      <Eye size={17} strokeWidth={1.7} />
+                    )}
+                  </button>
+                ) : null}
 
             <div className="wf-segmented" role="group" aria-label="视图模式">
               <button
@@ -1795,7 +1847,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
 
       {/* Global status filter bar shared across List and Flashcard modes */}
       <div
-        className="shrink-0 border-b px-2.5 py-2 min-[640px]:px-3 min-[960px]:px-5"
+        className="shrink-0 border-b px-2.5 py-1.5 min-[640px]:px-3 min-[640px]:py-2 min-[960px]:px-5"
         style={{
           backgroundColor: "var(--surface)",
           borderColor: "var(--border)",
@@ -1852,28 +1904,38 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                   </div>
                 ) : null}
               </div>
-              <div className="flex items-center gap-1.5">
-                {Boolean(undoRecord) &&
-                ((viewMode === "list" && !isDesktop) ||
-                  (viewMode === "flashcard" && !selectedItem)) ? (
-                  <button
-                    type="button"
-                    className="wf-icon-btn h-7 w-7 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40"
-                    disabled={isUndoing}
-                    title="撤销上一步 (Z)"
-                    aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
-                    onClick={() => void handleUndo()}
-                  >
-                    <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
-                  </button>
-                ) : null}
-                <span
-                  className="wf-tabular text-[13px] whitespace-nowrap"
-                  style={{ color: "var(--muted)" }}
-                >
-                  {activeTabCountLabel}
-                </span>
-              </div>
+              {(() => {
+                const showSubHeaderUndo =
+                  Boolean(undoRecord) &&
+                  ((viewMode === "list" && !isDesktop) ||
+                    (viewMode === "flashcard" && !selectedItem));
+                const showTabCount = listTab !== ListTabType.DUE;
+                if (!showSubHeaderUndo && !showTabCount) return null;
+                return (
+                  <div className="flex items-center gap-1.5">
+                    {showSubHeaderUndo ? (
+                      <button
+                        type="button"
+                        className="wf-icon-btn h-7 w-7 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40"
+                        disabled={isUndoing}
+                        title="撤销上一步 (Z)"
+                        aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+                        onClick={() => void handleUndo()}
+                      >
+                        <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    {showTabCount ? (
+                      <span
+                        className="wf-tabular text-[13px] whitespace-nowrap"
+                        style={{ color: "var(--muted)" }}
+                      >
+                        {activeTabCountLabel}
+                      </span>
+                    ) : null}
+                  </div>
+                );
+              })()}
             </>
           ) : (
             <>
@@ -1910,6 +1972,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           )}
         </div>
       </div>
+        </>
+      ) : null}
 
       {/* Main workspace: two-pane at >= 960px, single-pane + bottom drawer below 960px */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
@@ -1931,6 +1995,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
               revealed={flashRevealed}
               onReveal={() => {
                 markStudyActivity();
+                if (!isSearchOpen) setIsFlashFocused(true);
                 setRevealedFlashSlug(effectiveSelectedSlug);
               }}
               onPrev={() => moveSelection(-1)}
@@ -1944,6 +2009,8 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
               canUndo={Boolean(undoRecord)}
               isUndoing={isUndoing}
               onUndo={() => void handleUndo()}
+              isFocused={hideTopChrome}
+              onToggleFocus={() => setIsFlashFocused((v) => !v)}
               displayPosition={flashDisplayPosition}
               displayTotal={flashDisplayTotal}
               listTab={listTab}

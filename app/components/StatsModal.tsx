@@ -40,6 +40,7 @@ const SHORTCUTS = [
   { keys: "Z / ⌘Z", desc: "撤销上一步评分或掌握" },
   { keys: "H", desc: "切换列表释义遮罩" },
   { keys: "/", desc: "打开并聚焦搜索" },
+  { keys: "Esc", desc: "关闭弹窗 / 展开闪卡顶栏" },
 ] as const;
 
 function safeNonNegative(value: number | undefined | null): number {
