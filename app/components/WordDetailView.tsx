@@ -1,5 +1,5 @@
 import { useSetAtom } from "jotai";
-import { Check, Volume2, X } from "lucide-react";
+import { Check, Undo2, Volume2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { href, Link } from "react-router";
 import {
@@ -36,6 +36,9 @@ export function WordDetailView({
   onReview,
   onToggleDone,
   onCloseDrawer,
+  canUndo = false,
+  isUndoing = false,
+  onUndo,
 }: {
   bundle: IWordBundle | null | undefined;
   isLoading: boolean;
@@ -46,6 +49,9 @@ export function WordDetailView({
   onReview?: (grade: FsrsGrade) => void;
   onToggleDone?: () => void;
   onCloseDrawer?: () => void;
+  canUndo?: boolean;
+  isUndoing?: boolean;
+  onUndo?: () => void;
 }) {
   const setSearchWord = useSetAtom(searchWordAtom);
   const setIsSearchOpen = useSetAtom(isSearchOpenAtom);
@@ -277,6 +283,18 @@ export function WordDetailView({
               </kbd>
             </button>
           </div>
+          {canUndo && onUndo ? (
+            <button
+              type="button"
+              className="wf-icon-btn h-8 w-8 shrink-0 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40"
+              disabled={isUndoing}
+              title="撤销上一步 (Z)"
+              aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+              onClick={onUndo}
+            >
+              <Undo2 size={15} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          ) : null}
           {closeButton}
         </div>
       </div>

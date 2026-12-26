@@ -13,6 +13,50 @@ export type IWordMemorySnapshot = {
   lastReviewAt: number | null;
 };
 
+export type IWordUndoMemoryRow = {
+  status: "review" | "mastered";
+  dueAt: number;
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  fsrsState: number;
+  lastReviewAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type IWordUndoStudyLogRow = {
+  actionCount: number;
+  reviewCount: number;
+  isNew: number;
+  firstAt: number;
+  lastAt: number;
+};
+
+export type IWordUndoExpectedAfter =
+  | {
+      exists: true;
+      status: "review" | "mastered";
+      updatedAt: number;
+      reps: number;
+    }
+  | {
+      exists: false;
+    };
+
+export type IWordUndoPayload = {
+  wordLower: string;
+  studyDate: string;
+  appliedDurationSec: number;
+  afterHasStudyLog: boolean;
+  expectedAfter: IWordUndoExpectedAfter;
+  prevMemoryRow: IWordUndoMemoryRow | null;
+  prevStudyLogRow: IWordUndoStudyLogRow | null;
+};
+
 export type IBookItem = {
   id: number;
   slug: string;

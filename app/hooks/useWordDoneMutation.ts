@@ -23,6 +23,7 @@ import {
   type IWordBundle,
   type IWordMemorySnapshot,
   type IWordRow,
+  type IWordUndoPayload,
   type IWordsPage,
 } from "~/common/types";
 
@@ -64,7 +65,20 @@ type OptimisticWordContext = {
   prevBundles: SavedBundleState[];
 };
 
+type UndoOptimisticContext = OptimisticWordContext & {
+  prevTrackerWasInWords: boolean;
+  prevTrackerWasInDirectOnly: boolean;
+  insertedForRollback: Array<{ queryKey: QueryKey; slug: string }>;
+};
+
+type WordLatestCacheMeta = {
+  rows: SavedRowPosition[];
+  bookSlugs: string[];
+  currentMemory: IWordMemorySnapshot;
+};
+
 const wordOpSeq = new Map<string, number>();
+const latestWordCacheMeta = new Map<string, WordLatestCacheMeta>();
 const studiedTodayTracker = {
   dateKey: "",
   words: new Set<string>(),
@@ -73,6 +87,56 @@ const studiedTodayTracker = {
 let progressSyncSeq = 0;
 let progressSyncTimer: number | null = null;
 let inFlightProgressMutations = 0;
+
+function mergeSavedRowPositions(
+  existing: SavedRowPosition[],
+  incoming: SavedRowPosition[],
+): SavedRowPosition[] {
+  const byKey = new Map<string, SavedRowPosition>();
+  for (const entry of existing) {
+    byKey.set(`${hashKey(entry.queryKey)}:${entry.row.slug}`, entry);
+  }
+  for (const entry of incoming) {
+    byKey.set(`${hashKey(entry.queryKey)}:${entry.row.slug}`, entry);
+  }
+  return [...byKey.values()];
+}
+
+function saveLatestWordCacheMeta(
+  wordLower: string,
+  rows: SavedRowPosition[],
+  bookSlugs: string[],
+  currentMemory: IWordMemorySnapshot,
+) {
+  const key = normalizeWord(wordLower);
+  const existing = latestWordCacheMeta.get(key);
+  latestWordCacheMeta.set(key, {
+    rows: mergeSavedRowPositions(existing?.rows ?? [], rows),
+    bookSlugs: [...new Set([...(existing?.bookSlugs ?? []), ...bookSlugs])],
+    currentMemory,
+  });
+}
+
+function collectWordRowPositions(
+  queryClient: ReturnType<typeof useQueryClient>,
+  wordLower: string,
+): SavedRowPosition[] {
+  const rows: SavedRowPosition[] = [];
+  const wordsEntries = queryClient.getQueriesData<InfiniteData<IWordsPage>>(
+    trpcClient.loader.getWordsPage.pathFilter(),
+  );
+  for (const [key, data] of wordsEntries) {
+    if (!data) continue;
+    data.pages.forEach((page, pageIndex) => {
+      page.items.forEach((row, index) => {
+        if (normalizeWord(row.word) === wordLower) {
+          rows.push({ queryKey: key, pageIndex, index, row });
+        }
+      });
+    });
+  }
+  return rows;
+}
 
 function ensureTrackerDay(nowMs: number): string {
   const todayKey = shanghaiStudyDateKey(nowMs);
@@ -843,6 +907,7 @@ export function useWordDoneMutation() {
           nowMs,
           true,
         );
+        saveLatestWordCacheMeta(wordLower, snap.prevWordRows, bookSlugs, nextMemory);
         const baseDelta = prevMemoryForDelta
           ? computeProgressDelta(bookSlugs, prevMemoryForDelta, nextMemory, nowMs)
           : null;
@@ -879,14 +944,22 @@ export function useWordDoneMutation() {
       onSuccess: (res, _vars, ctx) => {
         if (ctx && ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
         const nowMs = Date.now();
-        applyOptimisticWordState(
+        const resSnap = applyOptimisticWordState(
           queryClient,
           res.wordLower,
           res.memory,
           nowMs,
-          false,
+          Boolean(ctx?.skippedOptimistic),
         );
         reconcileServerDelta(applyLocalProgressDelta, ctx, res.memory, nowMs);
+        if (ctx) {
+          saveLatestWordCacheMeta(
+            normalizeWord(res.wordLower),
+            resSnap.prevWordRows,
+            ctx.bookSlugs,
+            res.memory,
+          );
+        }
       },
       onError: (err, _vars, ctx) => {
         if (!ctx || ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
@@ -959,6 +1032,15 @@ export function useWordReviewMutation() {
         }
 
         if (!hasAuthoritativeMemory) {
+          const existingRows = collectWordRowPositions(queryClient, wordLower);
+          if (existingRows.length > 0 || prevMemoryForDelta) {
+            saveLatestWordCacheMeta(
+              wordLower,
+              existingRows,
+              bookSlugs,
+              prevMemoryForDelta ?? EMPTY_WORD_MEMORY,
+            );
+          }
           const appliedDelta: ProgressDelta | null = todayDoneDelta
             ? {
                 bookSlugs,
@@ -1000,6 +1082,12 @@ export function useWordReviewMutation() {
           nowMs,
           true,
         );
+        saveLatestWordCacheMeta(
+          wordLower,
+          snap.prevWordRows,
+          bookSlugs,
+          scheduled.memory,
+        );
         const baseDelta = computeProgressDelta(
           bookSlugs,
           prevMemory,
@@ -1033,18 +1121,19 @@ export function useWordReviewMutation() {
       onSuccess: (res, _vars, ctx) => {
         if (ctx && ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
         const nowMs = Date.now();
-        applyOptimisticWordState(
+        const resSnap = applyOptimisticWordState(
           queryClient,
           res.wordLower,
           res.memory,
           nowMs,
-          false,
+          Boolean(ctx?.skippedOptimistic),
         );
         reconcileServerDelta(applyLocalProgressDelta, ctx, res.memory, nowMs);
-        showToast(
-          res.graduated
-            ? "已毕业并归入已掌握"
-            : `已排期：${res.intervalLabel} 后复习`,
+        saveLatestWordCacheMeta(
+          normalizeWord(res.wordLower),
+          resSnap.prevWordRows,
+          ctx?.bookSlugs ?? [],
+          res.memory,
         );
       },
       onError: (err, _vars, ctx) => {
@@ -1057,6 +1146,290 @@ export function useWordReviewMutation() {
         rollbackOptimisticWordState(queryClient, ctx);
         rollbackAppliedDelta(applyLocalProgressDelta, ctx);
         showToast("保存复习评分失败，已回滚");
+      },
+      onSettled: (_data, err, _vars, ctx) => {
+        settleProgressAndLists(
+          queryClient,
+          syncProgressFromServer,
+          showToast,
+          ctx,
+          err,
+        );
+      },
+    }),
+  );
+}
+
+export function useWordUndoMutation() {
+  const queryClient = useQueryClient();
+  const { syncProgressFromServer, applyLocalProgressDelta } = useProgress();
+  const showToast = useShowToast();
+
+  return useMutation(
+    trpcClient.action.undoWord.mutationOptions({
+      onMutate: async (undo: IWordUndoPayload): Promise<UndoOptimisticContext | undefined> => {
+        const wordLower = normalizeWord(undo.wordLower);
+        if (!wordLower) return undefined;
+
+        const restoredMemory: IWordMemorySnapshot = undo.prevMemoryRow
+          ? {
+              status: undo.prevMemoryRow.status,
+              dueAt: undo.prevMemoryRow.dueAt,
+              stability: undo.prevMemoryRow.stability,
+              difficulty: undo.prevMemoryRow.difficulty,
+              reps: undo.prevMemoryRow.reps,
+              lapses: undo.prevMemoryRow.lapses,
+              fsrsState: undo.prevMemoryRow.fsrsState,
+              lastReviewAt: undo.prevMemoryRow.lastReviewAt,
+            }
+          : EMPTY_WORD_MEMORY;
+
+        const info = resolveWordInfo(queryClient, { word: wordLower });
+        const savedMeta = latestWordCacheMeta.get(wordLower);
+        const bookSlugs = [
+          ...new Set([...info.bookSlugs, ...(savedMeta?.bookSlugs ?? [])]),
+        ];
+        const fromMemory: IWordMemorySnapshot = info.hasAuthoritativeMemory
+          ? info.prevMemory
+          : (savedMeta?.currentMemory ??
+            info.prevMemoryForDelta ??
+            (undo.expectedAfter.exists
+              ? {
+                  ...EMPTY_WORD_MEMORY,
+                  status: undo.expectedAfter.status,
+                  dueAt: undo.expectedAfter.status === "review" ? 0 : null,
+                  reps: undo.expectedAfter.reps,
+                }
+              : EMPTY_WORD_MEMORY));
+
+        beginProgressMutation();
+        const seq = nextWordSeq(wordLower);
+        await cancelTargetedWordQueries(queryClient, wordLower, info.targetSlugs);
+
+        const nowMs = Date.now();
+        const todayKey = ensureTrackerDay(nowMs);
+        const wasInWords = studiedTodayTracker.words.has(wordLower);
+        const wasInDirectOnly = studiedTodayTracker.directOnlyWords.has(wordLower);
+        if (undo.studyDate === todayKey) {
+          if (undo.prevStudyLogRow === null) {
+            studiedTodayTracker.words.delete(wordLower);
+            studiedTodayTracker.directOnlyWords.delete(wordLower);
+          } else {
+            studiedTodayTracker.words.add(wordLower);
+            if (undo.prevStudyLogRow.reviewCount === 0) {
+              studiedTodayTracker.directOnlyWords.add(wordLower);
+            } else {
+              studiedTodayTracker.directOnlyWords.delete(wordLower);
+            }
+          }
+        }
+        const todayDoneDelta =
+          undo.studyDate === todayKey
+            ? (undo.prevStudyLogRow !== null ? 1 : 0) -
+              (undo.afterHasStudyLog ? 1 : 0)
+            : 0;
+
+        const snap = applyOptimisticWordState(
+          queryClient,
+          wordLower,
+          restoredMemory,
+          nowMs,
+          true,
+        );
+
+        const insertedForRollback: Array<{ queryKey: QueryKey; slug: string }> =
+          [];
+        const wordsEntries = queryClient.getQueriesData<InfiniteData<IWordsPage>>(
+          trpcClient.loader.getWordsPage.pathFilter(),
+        );
+        for (const [key, data] of wordsEntries) {
+          if (!data || data.pages.length === 0) continue;
+          const alreadyPresent = data.pages.some((page) =>
+            page.items.some((item) => normalizeWord(item.word) === wordLower),
+          );
+          if (alreadyPresent) continue;
+
+          const input = (
+            key[1] as
+              | {
+                  input?: {
+                    bookSlug?: string;
+                    tab?: ListTabType;
+                    dueScope?: string;
+                    dueBeforeMs?: number;
+                  };
+                }
+              | undefined
+          )?.input;
+          const tab = input?.tab ?? ListTabType.ALL;
+          const cutoff = input?.dueBeforeMs ?? nowMs;
+          const isGlobalDue =
+            tab === ListTabType.DUE && input?.dueScope === "all";
+          if (!shouldKeepInTab(tab, restoredMemory, cutoff)) continue;
+
+          const savedRows = savedMeta?.rows ?? [];
+          const exactKeyHash = hashKey(key);
+          const matched =
+            savedRows.find((r) => hashKey(r.queryKey) === exactKeyHash) ??
+            savedRows.find((r) =>
+              isGlobalDue
+                ? true
+                : !input?.bookSlug || r.row.bookSlug === input.bookSlug,
+            );
+          if (!matched) continue;
+
+          const restoredRow: IWordRow = {
+            ...matched.row,
+            isDone: restoredMemory.status === "mastered",
+            memoryStatus: restoredMemory.status,
+            dueAt: restoredMemory.dueAt,
+          };
+          if (
+            data.pages.some((page) =>
+              page.items.some((item) => item.slug === restoredRow.slug),
+            )
+          ) {
+            continue;
+          }
+
+          const targetPageIdxFound = data.pages.findIndex((page) =>
+            page.items.some((item) => item.id > restoredRow.id),
+          );
+          const targetPageIdx =
+            targetPageIdxFound >= 0
+              ? targetPageIdxFound
+              : Math.min(matched.pageIndex, Math.max(0, data.pages.length - 1));
+          const nextPages = data.pages.map((page, pageIndex) => {
+            if (pageIndex !== targetPageIdx) return page;
+            const nextItems = [...page.items];
+            const insertAt = nextItems.findIndex(
+              (item) => item.id > restoredRow.id,
+            );
+            if (insertAt >= 0) {
+              nextItems.splice(insertAt, 0, restoredRow);
+            } else {
+              nextItems.push(restoredRow);
+            }
+            return { ...page, items: nextItems };
+          });
+
+          queryClient.setQueryData<InfiniteData<IWordsPage>>(key, {
+            ...data,
+            pages: nextPages,
+          });
+          insertedForRollback.push({ queryKey: key, slug: restoredRow.slug });
+        }
+
+        const baseDelta = computeProgressDelta(
+          bookSlugs,
+          fromMemory,
+          restoredMemory,
+          nowMs,
+        );
+        const appliedDelta: ProgressDelta = todayDoneDelta
+          ? { ...baseDelta, todayDoneDelta }
+          : baseDelta;
+        if (hasAnyDelta(appliedDelta)) {
+          applyLocalProgressDelta(appliedDelta);
+        }
+
+        saveLatestWordCacheMeta(
+          wordLower,
+          snap.prevWordRows,
+          bookSlugs,
+          restoredMemory,
+        );
+
+        return {
+          wordLower,
+          seq,
+          skippedOptimistic: false,
+          targetSlugs: info.targetSlugs,
+          bookSlugs,
+          appliedDelta,
+          predictedMemory: restoredMemory,
+          prevMemory: fromMemory,
+          deltaNowMs: nowMs,
+          todayDoneTrackerDateKey: todayKey,
+          todayDoneAddedWord: null,
+          todayDoneAddedDirectOnly: false,
+          todayDoneRemovedWord: null,
+          todayDoneRemovedDirectOnly: false,
+          prevTrackerWasInWords: wasInWords,
+          prevTrackerWasInDirectOnly: wasInDirectOnly,
+          insertedForRollback,
+          ...snap,
+        };
+      },
+      onSuccess: (res, _vars, ctx) => {
+        if (ctx && ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
+        const nowMs = Date.now();
+        applyOptimisticWordState(
+          queryClient,
+          res.wordLower,
+          res.memory,
+          nowMs,
+          false,
+        );
+        reconcileServerDelta(applyLocalProgressDelta, ctx, res.memory, nowMs);
+        saveLatestWordCacheMeta(
+          normalizeWord(res.wordLower),
+          [],
+          ctx?.bookSlugs ?? [],
+          res.memory,
+        );
+      },
+      onError: (err, _vars, ctx) => {
+        if (!ctx || ctx.seq !== wordOpSeq.get(ctx.wordLower)) return;
+        if (isConflictError(err)) {
+          showToast("状态已在其他页面更新，正在刷新");
+          return;
+        }
+        if (
+          ctx.todayDoneTrackerDateKey &&
+          ensureTrackerDay(Date.now()) === ctx.todayDoneTrackerDateKey
+        ) {
+          if (ctx.prevTrackerWasInWords) {
+            studiedTodayTracker.words.add(ctx.wordLower);
+          } else {
+            studiedTodayTracker.words.delete(ctx.wordLower);
+          }
+          if (ctx.prevTrackerWasInDirectOnly) {
+            studiedTodayTracker.directOnlyWords.add(ctx.wordLower);
+          } else {
+            studiedTodayTracker.directOnlyWords.delete(ctx.wordLower);
+          }
+        }
+        for (const entry of ctx.insertedForRollback) {
+          queryClient.setQueryData<InfiniteData<IWordsPage>>(
+            entry.queryKey,
+            (data) => {
+              if (!data) return data;
+              let changed = false;
+              const pages = data.pages.map((page) => {
+                const nextItems = page.items.filter(
+                  (item) => item.slug !== entry.slug,
+                );
+                if (nextItems.length !== page.items.length) {
+                  changed = true;
+                  return { ...page, items: nextItems };
+                }
+                return page;
+              });
+              return changed ? { ...data, pages } : data;
+            },
+          );
+        }
+        rollbackOptimisticWordState(queryClient, ctx);
+        rollbackAppliedDelta(applyLocalProgressDelta, ctx);
+        const currentMeta = latestWordCacheMeta.get(ctx.wordLower);
+        if (currentMeta && ctx.prevMemory) {
+          latestWordCacheMeta.set(ctx.wordLower, {
+            ...currentMeta,
+            currentMemory: ctx.prevMemory,
+          });
+        }
+        showToast("撤销失败，已回滚");
       },
       onSettled: (_data, err, _vars, ctx) => {
         settleProgressAndLists(

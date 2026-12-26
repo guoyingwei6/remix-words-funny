@@ -20,6 +20,7 @@
 | `Space` | 播放发音 / 揭晓当前释义 |
 | `A` / `S` / `D` | 忘了 / 模糊 / 记得（兼容 `1` / `2` / `3`，评完切下一词） |
 | `F` | 标记或取消已掌握（兼容 `4` / `M`） |
+| `Z` / `Ctrl+Z`（`⌘Z`） | 撤销上一步评分或掌握 |
 | `H` | 切换列表释义遮罩 |
 | `/` | 打开并聚焦搜索框 |
 | `Esc` | 关闭灯箱、弹窗、抽屉或搜索栏 |
@@ -46,6 +47,7 @@ git push origin serverless
 
 ## 致谢与许可
 
+- 本仓库许可：`PolyForm-Noncommercial-1.0.0`：本仓库应用源码与构建脚本仅限个人学习、修改与非商业自部署，禁止任何商业化网站、收费服务或商业成果转化；详见根目录 [LICENSE](LICENSE)
 - 上游项目：[SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny)（`package.json` 标注 MIT，根目录无独立 `LICENSE`）
 - 词库数据：[kajweb/dict](https://github.com/kajweb/dict)（未见明确授权声明；公开再发布前请自行确认权利范围）
 - 记忆插画与真人音频：[Word Atlas contributors](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）

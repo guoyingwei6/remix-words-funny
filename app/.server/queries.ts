@@ -26,6 +26,9 @@ import type {
   IWordStaticBundle,
   IWordTextItem,
   IWordTranslation,
+  IWordUndoMemoryRow,
+  IWordUndoPayload,
+  IWordUndoStudyLogRow,
   IWordsPage,
   ListTabType,
   MemoryStatus,
@@ -119,6 +122,44 @@ function normalizeMemorySnapshot(
     lapses: Number(raw.lapses ?? 0),
     fsrsState: Number(raw.fsrsState ?? 0),
     lastReviewAt: raw.lastReviewAt != null ? Number(raw.lastReviewAt) : null,
+  };
+}
+
+function extractPrevMemoryRow(
+  row: Record<string, unknown>,
+): IWordUndoMemoryRow | null {
+  if (
+    row.memWordLower == null ||
+    (row.status !== "review" && row.status !== "mastered")
+  ) {
+    return null;
+  }
+  return {
+    status: row.status,
+    dueAt: Number(row.dueAt ?? 0),
+    stability: Number(row.stability ?? 0),
+    difficulty: Number(row.difficulty ?? 5),
+    elapsedDays: Number(row.elapsedDays ?? 0),
+    scheduledDays: Number(row.scheduledDays ?? 0),
+    reps: Number(row.reps ?? 0),
+    lapses: Number(row.lapses ?? 0),
+    fsrsState: Number(row.fsrsState ?? 0),
+    lastReviewAt: row.lastReviewAt != null ? Number(row.lastReviewAt) : null,
+    createdAt: Number(row.createdAt ?? 0),
+    updatedAt: Number(row.updatedAt ?? 0),
+  };
+}
+
+function extractPrevStudyLogRow(
+  row: Record<string, unknown>,
+): IWordUndoStudyLogRow | null {
+  if (row.logStudyDate == null) return null;
+  return {
+    actionCount: Number(row.logActionCount ?? 1),
+    reviewCount: Number(row.logReviewCount ?? 0),
+    isNew: Number(row.logIsNew ?? 0),
+    firstAt: Number(row.logFirstAt ?? 0),
+    lastAt: Number(row.logLastAt ?? 0),
   };
 }
 
@@ -985,7 +1026,10 @@ export async function reviewWordState(
   memory: IWordMemorySnapshot;
   graduated: boolean;
   intervalLabel: string;
+  undo: IWordUndoPayload;
 }> {
+  const rawNowMs = Date.now();
+  const initialStudyDate = shanghaiStudyDateKey(rawNowMs);
   let row: Record<string, unknown> | null;
   if (params.wordSlug) {
     row = await db
@@ -993,13 +1037,22 @@ export async function reviewWordState(
         `SELECT w.word,
                 wm.wordLower AS memWordLower,
                 wm.status, wm.dueAt, wm.stability, wm.difficulty,
-                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt, wm.updatedAt
+                wm.elapsedDays, wm.scheduledDays,
+                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt,
+                wm.createdAt, wm.updatedAt,
+                sl.studyDate AS logStudyDate,
+                sl.actionCount AS logActionCount,
+                sl.reviewCount AS logReviewCount,
+                sl.isNew AS logIsNew,
+                sl.firstAt AS logFirstAt,
+                sl.lastAt AS logLastAt
          FROM "Word" w
          LEFT JOIN "WordMemory" wm ON wm.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
+         LEFT JOIN "StudyLog" sl ON sl.studyDate = ?2 AND sl.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
          WHERE w.slug = ?1
          LIMIT 1`,
       )
-      .bind(params.wordSlug)
+      .bind(params.wordSlug, initialStudyDate)
       .first<Record<string, unknown>>();
   } else {
     const candidateLower = normalizeWordLower(params.word);
@@ -1011,13 +1064,22 @@ export async function reviewWordState(
         `SELECT w.word,
                 wm.wordLower AS memWordLower,
                 wm.status, wm.dueAt, wm.stability, wm.difficulty,
-                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt, wm.updatedAt
+                wm.elapsedDays, wm.scheduledDays,
+                wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt,
+                wm.createdAt, wm.updatedAt,
+                sl.studyDate AS logStudyDate,
+                sl.actionCount AS logActionCount,
+                sl.reviewCount AS logReviewCount,
+                sl.isNew AS logIsNew,
+                sl.firstAt AS logFirstAt,
+                sl.lastAt AS logLastAt
          FROM "Word" w
          LEFT JOIN "WordMemory" wm ON wm.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
+         LEFT JOIN "StudyLog" sl ON sl.studyDate = ?2 AND sl.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
          WHERE w.word = ?1 COLLATE NOCASE
          LIMIT 1`,
       )
-      .bind(candidateLower)
+      .bind(candidateLower, initialStudyDate)
       .first<Record<string, unknown>>();
   }
   if (!row) {
@@ -1031,10 +1093,10 @@ export async function reviewWordState(
 
   const hasPrevRow = row.memWordLower != null;
   const prev = hasPrevRow ? normalizeMemorySnapshot(row) : null;
+  const prevMemoryRow = extractPrevMemoryRow(row);
   const prevUpdatedAt = hasPrevRow ? Number(row.updatedAt ?? 0) : null;
   const prevReps = hasPrevRow ? Number(row.reps ?? 0) : null;
 
-  const rawNowMs = Date.now();
   const nowMs =
     prevUpdatedAt !== null && rawNowMs <= prevUpdatedAt
       ? prevUpdatedAt + 1
@@ -1144,6 +1206,26 @@ export async function reviewWordState(
         .bind(wordLower, nowMs, memory.reps);
 
   const studyDate = shanghaiStudyDateKey(nowMs);
+  let prevStudyLogRow: IWordUndoStudyLogRow | null;
+  if (studyDate !== initialStudyDate) {
+    const logRow = await db
+      .prepare(
+        `SELECT studyDate AS logStudyDate,
+                actionCount AS logActionCount,
+                reviewCount AS logReviewCount,
+                isNew AS logIsNew,
+                firstAt AS logFirstAt,
+                lastAt AS logLastAt
+         FROM "StudyLog"
+         WHERE studyDate = ?1 AND wordLower = ?2 COLLATE NOCASE
+         LIMIT 1`,
+      )
+      .bind(studyDate, wordLower)
+      .first<Record<string, unknown>>();
+    prevStudyLogRow = logRow ? extractPrevStudyLogRow(logRow) : null;
+  } else {
+    prevStudyLogRow = extractPrevStudyLogRow(row);
+  }
   const studyLogStmt = db
     .prepare(
       `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, isNew, firstAt, lastAt)
@@ -1190,7 +1272,22 @@ export async function reviewWordState(
     });
   }
 
-  return { wordLower, memory, graduated, intervalLabel };
+  const undo: IWordUndoPayload = {
+    wordLower,
+    studyDate,
+    appliedDurationSec: durSec,
+    afterHasStudyLog: true,
+    expectedAfter: {
+      exists: true,
+      status: memory.status === "mastered" ? "mastered" : "review",
+      updatedAt: nowMs,
+      reps: memory.reps,
+    },
+    prevMemoryRow,
+    prevStudyLogRow,
+  };
+
+  return { wordLower, memory, graduated, intervalLabel, undo };
 }
 
 export async function setWordDoneState(
@@ -1203,18 +1300,43 @@ export async function setWordDoneState(
   wordLower: string;
   done: boolean;
   memory: IWordMemorySnapshot;
+  undo: IWordUndoPayload | null;
 }> {
+  const now = Date.now();
+  const studyDate = shanghaiStudyDateKey(now);
   const wordRow = await db
-    .prepare(`SELECT word FROM "Word" WHERE slug = ?1 LIMIT 1`)
-    .bind(wordSlug)
-    .first<{ word: string }>();
+    .prepare(
+      `SELECT w.word,
+              wm.wordLower AS memWordLower,
+              wm.status, wm.dueAt, wm.stability, wm.difficulty,
+              wm.elapsedDays, wm.scheduledDays,
+              wm.reps, wm.lapses, wm.fsrsState, wm.lastReviewAt,
+              wm.createdAt, wm.updatedAt,
+              sl.studyDate AS logStudyDate,
+              sl.actionCount AS logActionCount,
+              sl.reviewCount AS logReviewCount,
+              sl.isNew AS logIsNew,
+              sl.firstAt AS logFirstAt,
+              sl.lastAt AS logLastAt
+       FROM "Word" w
+       LEFT JOIN "WordMemory" wm ON wm.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
+       LEFT JOIN "StudyLog" sl ON sl.studyDate = ?2 AND sl.wordLower = LOWER(TRIM(w.word)) COLLATE NOCASE
+       WHERE w.slug = ?1
+       LIMIT 1`,
+    )
+    .bind(wordSlug, studyDate)
+    .first<Record<string, unknown>>();
   if (!wordRow) {
     throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应单词" });
   }
 
-  const wordLower = normalizeWordLower(wordRow.word);
-  const now = Date.now();
-  const studyDate = shanghaiStudyDateKey(now);
+  const wordLower = normalizeWordLower(String(wordRow.word ?? ""));
+  if (!wordLower) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "单词不能为空" });
+  }
+  const prevMemoryRow = extractPrevMemoryRow(wordRow);
+  const prevStudyLogRow = extractPrevStudyLogRow(wordRow);
+
   if (done) {
     const dueAt = nextStudyDayStartMs(now, 30);
     const durSec = Math.max(0, Math.min(300, Math.trunc(durationSec ?? 0)));
@@ -1238,7 +1360,7 @@ export async function setWordDoneState(
              lastReviewAt = MAX(excluded.lastReviewAt, "WordMemory".updatedAt + 1),
              updatedAt = MAX(excluded.updatedAt, "WordMemory".updatedAt + 1)
            WHERE "WordMemory".status != 'mastered'
-           RETURNING status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt`,
+           RETURNING status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt, updatedAt`,
         )
         .bind(wordLower, dueAt, now),
       db
@@ -1281,11 +1403,12 @@ export async function setWordDoneState(
         .bind(wordLower, now),
     );
     const batchRes = await db.batch(statements);
+    const didChange = (batchRes[0].meta?.changes ?? 0) > 0;
     let memoryRow = (batchRes[0].results?.[0] ?? null) as Record<
       string,
       unknown
     > | null;
-    if (!memoryRow && (batchRes[0].meta?.changes ?? 0) === 0) {
+    if (!memoryRow && !didChange) {
       memoryRow = await db
         .prepare(
           `SELECT status, dueAt, stability, difficulty, reps, lapses, fsrsState, lastReviewAt
@@ -1297,7 +1420,23 @@ export async function setWordDoneState(
         .first<Record<string, unknown>>();
     }
     const memory = normalizeMemorySnapshot(memoryRow);
-    return { wordSlug, wordLower, done: true, memory };
+    const undo: IWordUndoPayload | null = didChange
+      ? {
+          wordLower,
+          studyDate,
+          appliedDurationSec: durSec,
+          afterHasStudyLog: true,
+          expectedAfter: {
+            exists: true,
+            status: "mastered",
+            updatedAt: Number(memoryRow?.updatedAt ?? now),
+            reps: memory.reps,
+          },
+          prevMemoryRow,
+          prevStudyLogRow,
+        }
+      : null;
+    return { wordSlug, wordLower, done: true, memory, undo };
   }
 
   const batchRes = await db.batch([
@@ -1328,7 +1467,9 @@ export async function setWordDoneState(
       )
       .bind(wordLower),
   ]);
-  if ((batchRes[0].meta?.changes ?? 0) === 0) {
+  const didDeleteMemory = (batchRes[0].meta?.changes ?? 0) > 0;
+  const didDeleteLog = (batchRes[1].meta?.changes ?? 0) > 0;
+  if (!didDeleteMemory) {
     const currentRow = await db
       .prepare(
         `SELECT status FROM "WordMemory" WHERE wordLower = ?1 COLLATE NOCASE LIMIT 1`,
@@ -1342,7 +1483,215 @@ export async function setWordDoneState(
       });
     }
   }
-  return { wordSlug, wordLower, done: false, memory: EMPTY_WORD_MEMORY };
+  const undo: IWordUndoPayload | null = didDeleteMemory
+    ? {
+        wordLower,
+        studyDate,
+        appliedDurationSec: 0,
+        afterHasStudyLog: prevStudyLogRow !== null && !didDeleteLog,
+        expectedAfter: { exists: false },
+        prevMemoryRow,
+        prevStudyLogRow,
+      }
+    : null;
+  return { wordSlug, wordLower, done: false, memory: EMPTY_WORD_MEMORY, undo };
+}
+
+export async function undoWordAction(
+  db: D1Queryable,
+  undo: IWordUndoPayload,
+): Promise<{ wordLower: string; memory: IWordMemorySnapshot }> {
+  const wordLower = normalizeWordLower(undo.wordLower);
+  if (!wordLower) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "单词不能为空" });
+  }
+
+  let memStmt: D1PreparedStatement;
+  if (undo.expectedAfter.exists) {
+    if (undo.prevMemoryRow === null) {
+      memStmt = db
+        .prepare(
+          `DELETE FROM "WordMemory"
+           WHERE wordLower = ?1 COLLATE NOCASE
+             AND updatedAt = ?2
+             AND reps = ?3
+             AND status = ?4`,
+        )
+        .bind(
+          wordLower,
+          undo.expectedAfter.updatedAt,
+          undo.expectedAfter.reps,
+          undo.expectedAfter.status,
+        );
+    } else {
+      const prev = undo.prevMemoryRow;
+      memStmt = db
+        .prepare(
+          `UPDATE "WordMemory"
+           SET status = ?5,
+               dueAt = ?6,
+               stability = ?7,
+               difficulty = ?8,
+               elapsedDays = ?9,
+               scheduledDays = ?10,
+               reps = ?11,
+               lapses = ?12,
+               fsrsState = ?13,
+               lastReviewAt = ?14,
+               createdAt = ?15,
+               updatedAt = ?16
+           WHERE wordLower = ?1 COLLATE NOCASE
+             AND updatedAt = ?2
+             AND reps = ?3
+             AND status = ?4`,
+        )
+        .bind(
+          wordLower,
+          undo.expectedAfter.updatedAt,
+          undo.expectedAfter.reps,
+          undo.expectedAfter.status,
+          prev.status,
+          prev.dueAt,
+          prev.stability,
+          prev.difficulty,
+          prev.elapsedDays,
+          prev.scheduledDays,
+          prev.reps,
+          prev.lapses,
+          prev.fsrsState,
+          prev.lastReviewAt,
+          prev.createdAt,
+          prev.updatedAt,
+        );
+    }
+  } else {
+    if (undo.prevMemoryRow === null) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "缺少可恢复的记忆状态",
+      });
+    }
+    const prev = undo.prevMemoryRow;
+    memStmt = db
+      .prepare(
+        `INSERT INTO "WordMemory" (
+           wordLower, status, dueAt, stability, difficulty,
+           elapsedDays, scheduledDays, reps, lapses, fsrsState,
+           lastReviewAt, createdAt, updatedAt
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(wordLower) DO NOTHING`,
+      )
+      .bind(
+        wordLower,
+        prev.status,
+        prev.dueAt,
+        prev.stability,
+        prev.difficulty,
+        prev.elapsedDays,
+        prev.scheduledDays,
+        prev.reps,
+        prev.lapses,
+        prev.fsrsState,
+        prev.lastReviewAt,
+        prev.createdAt,
+        prev.updatedAt,
+      );
+  }
+
+  const step1 = await memStmt.run();
+  if ((step1.meta?.changes ?? 0) === 0) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: "学习记录刚被更新，无法撤销",
+    });
+  }
+
+  const sideEffects: D1PreparedStatement[] = [];
+  if (undo.prevMemoryRow?.status === "mastered") {
+    sideEffects.push(
+      db
+        .prepare(
+          `INSERT INTO "DoneWord" (wordSlug, createdAt, updatedAt)
+           SELECT slug, ?2, ?3 FROM "Word" WHERE word = ?1 COLLATE NOCASE
+           ON CONFLICT(wordSlug) DO UPDATE SET updatedAt = excluded.updatedAt`,
+        )
+        .bind(
+          wordLower,
+          undo.prevMemoryRow.createdAt,
+          undo.prevMemoryRow.updatedAt,
+        ),
+    );
+  } else {
+    sideEffects.push(
+      db
+        .prepare(
+          `DELETE FROM "DoneWord"
+           WHERE wordSlug IN (SELECT slug FROM "Word" WHERE word = ?1 COLLATE NOCASE)`,
+        )
+        .bind(wordLower),
+    );
+  }
+
+  if (undo.prevStudyLogRow === null) {
+    sideEffects.push(
+      db
+        .prepare(
+          `DELETE FROM "StudyLog"
+           WHERE studyDate = ?1 AND wordLower = ?2 COLLATE NOCASE`,
+        )
+        .bind(undo.studyDate, wordLower),
+    );
+  } else {
+    const log = undo.prevStudyLogRow;
+    sideEffects.push(
+      db
+        .prepare(
+          `INSERT INTO "StudyLog" (studyDate, wordLower, actionCount, reviewCount, isNew, firstAt, lastAt)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+           ON CONFLICT(studyDate, wordLower) DO UPDATE SET
+             actionCount = excluded.actionCount,
+             reviewCount = excluded.reviewCount,
+             isNew = excluded.isNew,
+             firstAt = excluded.firstAt,
+             lastAt = excluded.lastAt`,
+        )
+        .bind(
+          undo.studyDate,
+          wordLower,
+          log.actionCount,
+          log.reviewCount,
+          log.isNew,
+          log.firstAt,
+          log.lastAt,
+        ),
+    );
+  }
+
+  const appliedDurationSec = Math.min(
+    300,
+    Math.max(0, Math.trunc(undo.appliedDurationSec)),
+  );
+  if (appliedDurationSec > 0) {
+    sideEffects.push(
+      db
+        .prepare(
+          `UPDATE "StudyDaily"
+           SET durationSec = MAX(0, durationSec - ?2),
+               updatedAt = ?3
+           WHERE studyDate = ?1`,
+        )
+        .bind(undo.studyDate, appliedDurationSec, Date.now()),
+    );
+  }
+
+  await db.batch(sideEffects);
+
+  return {
+    wordLower,
+    memory: undo.prevMemoryRow
+      ? normalizeMemorySnapshot(undo.prevMemoryRow)
+      : EMPTY_WORD_MEMORY,
+  };
 }
 
 export async function setBookStarState(

@@ -9,6 +9,7 @@ import {
   Moon,
   Search,
   Sun,
+  Undo2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -40,7 +41,12 @@ import {
   wordDetailSlugAtom,
 } from "~/common/store";
 import { trpcClient } from "~/common/trpc";
-import { ListTabType, type FsrsGrade, type IWordRow } from "~/common/types";
+import {
+  ListTabType,
+  type FsrsGrade,
+  type IWordRow,
+  type IWordUndoPayload,
+} from "~/common/types";
 import { BooksDrawer } from "~/components/BooksDrawer";
 import { FlashcardView } from "~/components/FlashcardView";
 import { ManageBooksModal } from "~/components/ManageBooksModal";
@@ -56,6 +62,7 @@ import {
   syncBooksWithGuard,
   useWordDoneMutation,
   useWordReviewMutation,
+  useWordUndoMutation,
 } from "~/hooks/useWordDoneMutation";
 import type { Route } from "./+types/$bookSlug.words";
 
@@ -69,6 +76,26 @@ type PendingAdvance = {
   readyToFetch: boolean;
   fetchAttempts: number;
   fetchInFlight: boolean;
+};
+
+type UndoRecord = {
+  opId: number;
+  item: IWordRow;
+  wasSelected: boolean;
+  wasFlashRevealed: boolean;
+  wasRowRevealed: boolean;
+  prevHadSessionReviewed: boolean;
+  prevSessionReviewedOpId: number | undefined;
+  prevHadConfirmedReviewed: boolean;
+  didMarkReviewed: boolean;
+  durationSec: number;
+  durationDate: string;
+  tokenPromise: Promise<IWordUndoPayload | null>;
+};
+
+const isConflictError = (err: unknown): boolean => {
+  const code = (err as { data?: { code?: unknown } } | null)?.data?.code;
+  return code === "CONFLICT";
 };
 
 export const meta = ({ loaderData }: Route.MetaArgs) => [
@@ -126,6 +153,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const { autoPlay, setAutoPlay } = useAutoPlay();
   const { mutateAsync: setWordDoneAsync } = useWordDoneMutation();
   const { mutateAsync: reviewWordAsync } = useWordReviewMutation();
+  const { mutateAsync: undoWordAsync } = useWordUndoMutation();
 
   const [listTab, setListTab] = useAtom(listTabAtom);
   const [dueScope, setDueScope] = useAtom(dueScopeAtom);
@@ -167,6 +195,11 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const activeBufferMsRef = useRef<number>(0);
   const activeBufferDateRef = useRef<string>("");
   const [pendingAdvanceTick, setPendingAdvanceTick] = useState(0);
+  const [undoRecord, setUndoRecord] = useState<UndoRecord | null>(null);
+  const undoRecordRef = useRef<UndoRecord | null>(null);
+  undoRecordRef.current = undoRecord;
+  const [isUndoing, setIsUndoing] = useState(false);
+  const isUndoingRef = useRef(false);
 
   const ensureActiveBufferDay = useCallback((now: number) => {
     const todayKey = shanghaiStudyDateKey(now);
@@ -246,6 +279,11 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     pendingAdvanceRef.current = null;
     setRenderNowMs(Date.now());
   }, [bookSlug, initialWordsPage.items, setSelectedSlug]);
+
+  useEffect(() => {
+    undoRecordRef.current = null;
+    setUndoRecord(null);
+  }, [bookSlug]);
 
   const effectiveDueScope = listTab === ListTabType.DUE ? dueScope : "book";
   const activeListKey = isSearching
@@ -756,6 +794,18 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (inFlightWordsRef.current.has(wordKey)) return;
       const opId = ++opIdRef.current;
       inFlightWordsRef.current.add(wordKey);
+      const wasSelected = item.slug === effectiveSelectedSlug;
+      const wasFlashRevealed = revealedFlashSlug === item.slug;
+      const wasRowRevealed = revealedSlugs.has(item.slug);
+      const prevHadSessionReviewed = sessionReviewedSlugsRef.current.has(
+        item.slug,
+      );
+      const prevSessionReviewedOpId = sessionReviewedSlugsRef.current.get(
+        item.slug,
+      );
+      const prevHadConfirmedReviewed = confirmedReviewedSlugsRef.current.has(
+        item.slug,
+      );
       const nextDone = !item.isDone;
       if (nextDone) {
         sessionReviewedSlugsRef.current.set(item.slug, opId);
@@ -771,12 +821,12 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       const taken = nextDone ? takeActiveDurationSec() : null;
       const durationSec = taken?.sec ?? 0;
       const durationDate = taken?.durationDate ?? "";
-      void setWordDoneAsync({
+      const tokenPromise: Promise<IWordUndoPayload | null> = setWordDoneAsync({
         wordSlug: item.slug,
         done: nextDone,
         ...(durationSec > 0 ? { durationSec } : {}),
       })
-        .then(() => {
+        .then((res) => {
           if (nextDone) {
             confirmedReviewedSlugsRef.current.add(item.slug);
           }
@@ -784,6 +834,13 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
             pendingAdvanceRef.current.readyToFetch = true;
             setPendingAdvanceTick((n) => n + 1);
           }
+          if (!res.undo) {
+            if (undoRecordRef.current?.opId === opId) {
+              undoRecordRef.current = null;
+            }
+            setUndoRecord((cur) => (cur?.opId === opId ? null : cur));
+          }
+          return res.undo ?? null;
         })
         .catch(() => {
           if (durationSec > 0) {
@@ -805,14 +862,38 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           if (pendingAdvanceRef.current?.opId === opId) {
             pendingAdvanceRef.current = null;
           }
+          if (undoRecordRef.current?.opId === opId) {
+            undoRecordRef.current = null;
+          }
+          setUndoRecord((cur) => (cur?.opId === opId ? null : cur));
+          return null;
         })
         .finally(() => {
           inFlightWordsRef.current.delete(wordKey);
         });
+      const nextUndoRecord: UndoRecord = {
+        opId,
+        item,
+        wasSelected,
+        wasFlashRevealed,
+        wasRowRevealed,
+        prevHadSessionReviewed,
+        prevSessionReviewedOpId,
+        prevHadConfirmedReviewed,
+        didMarkReviewed: nextDone,
+        durationSec,
+        durationDate,
+        tokenPromise,
+      };
+      undoRecordRef.current = nextUndoRecord;
+      setUndoRecord(nextUndoRecord);
     },
     [
       isSearching,
       listTab,
+      effectiveSelectedSlug,
+      revealedFlashSlug,
+      revealedSlugs,
       advanceAfterRemoval,
       setWordDoneAsync,
       takeActiveDurationSec,
@@ -826,6 +907,18 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       if (inFlightWordsRef.current.has(wordKey)) return;
       const opId = ++opIdRef.current;
       inFlightWordsRef.current.add(wordKey);
+      const wasSelected = item.slug === effectiveSelectedSlug;
+      const wasFlashRevealed = revealedFlashSlug === item.slug;
+      const wasRowRevealed = revealedSlugs.has(item.slug);
+      const prevHadSessionReviewed = sessionReviewedSlugsRef.current.has(
+        item.slug,
+      );
+      const prevSessionReviewedOpId = sessionReviewedSlugsRef.current.get(
+        item.slug,
+      );
+      const prevHadConfirmedReviewed = confirmedReviewedSlugsRef.current.has(
+        item.slug,
+      );
       sessionReviewedSlugsRef.current.set(item.slug, opId);
       const autoRemoved =
         !isSearching &&
@@ -836,7 +929,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         advanceAfterRemoval(item, autoRemoved, opId);
       }
       const { sec: durationSec, durationDate } = takeActiveDurationSec();
-      void reviewWordAsync({
+      const tokenPromise: Promise<IWordUndoPayload | null> = reviewWordAsync({
         word: item.word,
         wordSlug: item.slug,
         grade,
@@ -857,6 +950,13 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
             pendingAdvanceRef.current.readyToFetch = true;
             setPendingAdvanceTick((n) => n + 1);
           }
+          if (!res.undo) {
+            if (undoRecordRef.current?.opId === opId) {
+              undoRecordRef.current = null;
+            }
+            setUndoRecord((cur) => (cur?.opId === opId ? null : cur));
+          }
+          return res.undo ?? null;
         })
         .catch(() => {
           if (durationSec > 0) {
@@ -878,20 +978,183 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
           if (pendingAdvanceRef.current?.opId === opId) {
             pendingAdvanceRef.current = null;
           }
+          if (undoRecordRef.current?.opId === opId) {
+            undoRecordRef.current = null;
+          }
+          setUndoRecord((cur) => (cur?.opId === opId ? null : cur));
+          return null;
         })
         .finally(() => {
           inFlightWordsRef.current.delete(wordKey);
         });
+      const nextUndoRecord: UndoRecord = {
+        opId,
+        item,
+        wasSelected,
+        wasFlashRevealed,
+        wasRowRevealed,
+        prevHadSessionReviewed,
+        prevSessionReviewedOpId,
+        prevHadConfirmedReviewed,
+        didMarkReviewed: true,
+        durationSec,
+        durationDate,
+        tokenPromise,
+      };
+      undoRecordRef.current = nextUndoRecord;
+      setUndoRecord(nextUndoRecord);
     },
     [
       isSearching,
       listTab,
+      effectiveSelectedSlug,
+      revealedFlashSlug,
+      revealedSlugs,
       advanceAfterRemoval,
       reviewWordAsync,
       takeActiveDurationSec,
       ensureActiveBufferDay,
     ],
   );
+
+  const handleUndo = useCallback(async () => {
+    const record = undoRecordRef.current;
+    if (!record || isUndoingRef.current) return;
+    isUndoingRef.current = true;
+    setIsUndoing(true);
+    markStudyActivity();
+    if (pendingAdvanceRef.current?.opId === record.opId) {
+      pendingAdvanceRef.current = null;
+    }
+
+    const token = await record.tokenPromise;
+    if (pendingAdvanceRef.current?.opId === record.opId) {
+      pendingAdvanceRef.current = null;
+    }
+
+    if (undoRecordRef.current?.opId !== record.opId) {
+      isUndoingRef.current = false;
+      setIsUndoing(false);
+      return;
+    }
+
+    if (!token) {
+      undoRecordRef.current = null;
+      setUndoRecord((cur) => (cur?.opId === record.opId ? null : cur));
+      isUndoingRef.current = false;
+      setIsUndoing(false);
+      return;
+    }
+
+    const wordKey = record.item.word.trim().toLowerCase();
+    if (inFlightWordsRef.current.has(wordKey)) {
+      isUndoingRef.current = false;
+      setIsUndoing(false);
+      return;
+    }
+    inFlightWordsRef.current.add(wordKey);
+
+    const restoreSessionFlags = () => {
+      if (
+        record.prevHadSessionReviewed &&
+        record.prevSessionReviewedOpId !== undefined
+      ) {
+        sessionReviewedSlugsRef.current.set(
+          record.item.slug,
+          record.prevSessionReviewedOpId,
+        );
+      } else {
+        sessionReviewedSlugsRef.current.delete(record.item.slug);
+      }
+      if (record.prevHadConfirmedReviewed) {
+        confirmedReviewedSlugsRef.current.add(record.item.slug);
+      } else {
+        confirmedReviewedSlugsRef.current.delete(record.item.slug);
+      }
+    };
+
+    const restoreUiFocusAndReveal = () => {
+      setRevealedSlugs((prev) => {
+        const has = prev.has(record.item.slug);
+        if (has === record.wasRowRevealed) return prev;
+        const next = new Set(prev);
+        if (record.wasRowRevealed) next.add(record.item.slug);
+        else next.delete(record.item.slug);
+        return next;
+      });
+      if (record.wasSelected) {
+        setSelectedSlug(record.item.slug);
+        setRevealedFlashSlug(record.wasFlashRevealed ? record.item.slug : null);
+        if (viewMode === "list") {
+          window.requestAnimationFrame(() => {
+            document
+              .querySelector(`[data-word-slug="${record.item.slug}"]`)
+              ?.scrollIntoView({ block: "nearest" });
+          });
+        }
+      }
+    };
+
+    let restoredDurationMs = 0;
+    try {
+      restoreSessionFlags();
+      const p = undoWordAsync(token);
+      restoreUiFocusAndReveal();
+      if (record.durationSec > 0) {
+        const now = Date.now();
+        if (record.durationDate === shanghaiStudyDateKey(now)) {
+          ensureActiveBufferDay(now);
+          const nextBufferMs = Math.min(
+            300_000,
+            activeBufferMsRef.current + record.durationSec * 1000,
+          );
+          restoredDurationMs = nextBufferMs - activeBufferMsRef.current;
+          activeBufferMsRef.current = nextBufferMs;
+        }
+      }
+      await p;
+      if (undoRecordRef.current?.opId === record.opId) {
+        undoRecordRef.current = null;
+      }
+      setUndoRecord((cur) => (cur?.opId === record.opId ? null : cur));
+      if (viewMode === "list" && record.wasSelected) {
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector(`[data-word-slug="${record.item.slug}"]`)
+            ?.scrollIntoView({ block: "nearest" });
+        });
+      }
+    } catch (err) {
+      if (
+        restoredDurationMs > 0 &&
+        record.durationDate === shanghaiStudyDateKey(Date.now())
+      ) {
+        activeBufferMsRef.current = Math.max(
+          0,
+          activeBufferMsRef.current - restoredDurationMs,
+        );
+      }
+      if (isConflictError(err)) {
+        if (undoRecordRef.current?.opId === record.opId) {
+          undoRecordRef.current = null;
+        }
+        setUndoRecord((cur) => (cur?.opId === record.opId ? null : cur));
+      } else if (record.didMarkReviewed) {
+        sessionReviewedSlugsRef.current.set(record.item.slug, record.opId);
+        confirmedReviewedSlugsRef.current.add(record.item.slug);
+      }
+    } finally {
+      inFlightWordsRef.current.delete(wordKey);
+      isUndoingRef.current = false;
+      setIsUndoing(false);
+    }
+  }, [
+    markStudyActivity,
+    setSelectedSlug,
+    viewMode,
+    undoWordAsync,
+    ensureActiveBufferDay,
+  ]);
 
   const handleSelectRow = useCallback(
     (item: IWordRow) => {
@@ -940,13 +1203,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        e.isComposing ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey
-      ) {
+      if (e.defaultPrevented || e.isComposing || e.altKey) {
         return;
       }
       if (
@@ -966,6 +1223,21 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
         tag === "SELECT" ||
         Boolean(target?.isContentEditable);
 
+      const isModZ =
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        (e.key === "z" || e.key === "Z");
+      if (isModZ) {
+        if (inInput || e.repeat || !undoRecordRef.current) return;
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey) {
+        return;
+      }
+
       if (e.key === "Escape") {
         if (isWordDrawerOpen) {
           setIsWordDrawerOpen(false);
@@ -980,6 +1252,13 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
       }
 
       if (inInput || (!isDesktop && isWordDrawerOpen)) return;
+
+      if (e.key === "z" || e.key === "Z") {
+        if (e.repeat || !undoRecordRef.current) return;
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
 
       if (e.key === "/") {
         e.preventDefault();
@@ -1092,6 +1371,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     setSearchInput,
     toggleDoneForItem,
     reviewForItem,
+    handleUndo,
     markStudyActivity,
   ]);
 
@@ -1420,6 +1700,9 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 onToggleDoneAndAdvance={() => {
                   if (selectedItem) toggleDoneForItem(selectedItem, true);
                 }}
+                canUndo={Boolean(undoRecord)}
+                isUndoing={isUndoing}
+                onUndo={() => void handleUndo()}
               />
             )}
           </section>
@@ -1470,12 +1753,26 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                         </button>
                       ))}
                     </div>
-                    <span
-                      className="wf-tabular text-[13px] whitespace-nowrap"
-                      style={{ color: "var(--muted)" }}
-                    >
-                      {activeTabCountLabel}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {undoRecord ? (
+                        <button
+                          type="button"
+                          className="wf-icon-btn h-7 w-7 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40 min-[960px]:hidden"
+                          disabled={isUndoing}
+                          title="撤销上一步 (Z)"
+                          aria-label="撤销上一步操作"
+                          onClick={() => void handleUndo()}
+                        >
+                          <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      <span
+                        className="wf-tabular text-[13px] whitespace-nowrap"
+                        style={{ color: "var(--muted)" }}
+                      >
+                        {activeTabCountLabel}
+                      </span>
+                    </div>
                   </div>
 
                   {listTab === ListTabType.DUE ? (
@@ -1640,6 +1937,9 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 onToggleDone={() => {
                   if (selectedItem) toggleDoneForItem(selectedItem, true);
                 }}
+                canUndo={Boolean(undoRecord)}
+                isUndoing={isUndoing}
+                onUndo={() => void handleUndo()}
               />
             </section>
           </>
@@ -1682,6 +1982,9 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
                 if (selectedItem) toggleDoneForItem(selectedItem, true);
               }}
               onCloseDrawer={() => setIsWordDrawerOpen(false)}
+              canUndo={Boolean(undoRecord)}
+              isUndoing={isUndoing}
+              onUndo={() => void handleUndo()}
             />
           </div>
         </div>

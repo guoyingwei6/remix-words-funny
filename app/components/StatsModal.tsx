@@ -37,6 +37,7 @@ const SHORTCUTS = [
   { keys: "Space", desc: "播放发音 / 揭晓释义" },
   { keys: "A/S/D · 1/2/3", desc: "忘了 / 模糊 / 记得" },
   { keys: "F / 4 / M", desc: "直接掌握 / 取消" },
+  { keys: "Z / ⌘Z", desc: "撤销上一步评分或掌握" },
   { keys: "H", desc: "切换列表释义遮罩" },
   { keys: "/", desc: "打开并聚焦搜索" },
 ] as const;

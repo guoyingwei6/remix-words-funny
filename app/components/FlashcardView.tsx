@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Undo2,
   Volume2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -41,6 +42,9 @@ export function FlashcardView({
   onNext,
   onReview,
   onToggleDoneAndAdvance,
+  canUndo = false,
+  isUndoing = false,
+  onUndo,
 }: {
   item: IWordRow | null;
   bundle: IWordBundle | null | undefined;
@@ -60,6 +64,9 @@ export function FlashcardView({
   onNext: () => void;
   onReview: (grade: FsrsGrade) => void;
   onToggleDoneAndAdvance: () => void;
+  canUndo?: boolean;
+  isUndoing?: boolean;
+  onUndo?: () => void;
 }) {
   const setLightboxImage = useSetAtom(lightboxImageAtom);
   const [audioState, setAudioState] = useState<AudioState>({
@@ -133,12 +140,26 @@ export function FlashcardView({
           </button>
         </div>
 
-        <span
-          className="wf-tabular"
-          style={{ color: isDueNow ? "var(--accent)" : "var(--muted)" }}
-        >
-          {statusText}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span
+            className="wf-tabular"
+            style={{ color: isDueNow ? "var(--accent)" : "var(--muted)" }}
+          >
+            {statusText}
+          </span>
+          {canUndo && onUndo ? (
+            <button
+              type="button"
+              className="wf-icon-btn h-8 w-8 opacity-70 transition-opacity hover:opacity-100 disabled:opacity-40 min-[640px]:h-7 min-[640px]:w-7"
+              disabled={isUndoing}
+              title="撤销上一步 (Z)"
+              aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+              onClick={onUndo}
+            >
+              <Undo2 size={14} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div
