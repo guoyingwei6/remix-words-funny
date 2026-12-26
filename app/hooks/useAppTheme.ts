@@ -43,15 +43,5 @@ export function useAppTheme() {
     setIsDarkMode(document.documentElement.classList.contains("dark"));
   }, []);
 
-  const cycleTheme = useCallback(() => {
-    setThemeState((prev) => {
-      const next = ORDER[(ORDER.indexOf(prev) + 1) % ORDER.length];
-      localStorage.setItem(STORAGE_KEY, next);
-      applyDomTheme(next);
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-      return next;
-    });
-  }, []);
-
-  return { themeMode, isDarkMode, setThemeMode, cycleTheme };
+  return { themeMode, isDarkMode, setThemeMode };
 }

@@ -5,10 +5,7 @@ import {
   BookOpen,
   Eye,
   EyeOff,
-  Monitor,
-  Moon,
   Search,
-  Sun,
   Undo2,
   X,
 } from "lucide-react";
@@ -149,7 +146,7 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
   const queryClient = useQueryClient();
   const { allBooks, totalDue, todayDone, syncProgressFromServer } = useProgress();
   const isDesktop = useDesktopTwoPane();
-  const { themeMode, setThemeMode, cycleTheme } = useAppTheme();
+  const { themeMode, setThemeMode } = useAppTheme();
   const { autoPlay, setAutoPlay } = useAutoPlay();
   const { mutateAsync: setWordDoneAsync } = useWordDoneMutation();
   const { mutateAsync: reviewWordAsync } = useWordReviewMutation();
@@ -1375,15 +1372,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
     markStudyActivity,
   ]);
 
-  const themeIcon =
-    themeMode === "system" ? Monitor : themeMode === "dark" ? Moon : Sun;
-  const themeLabel =
-    themeMode === "system"
-      ? "跟随系统"
-      : themeMode === "dark"
-        ? "深色"
-        : "浅色";
-
   const showBookNameInRow =
     (isSearching && searchScope === "all") ||
     (!isSearching && listTab === ListTabType.DUE && dueScope === "all");
@@ -1560,19 +1548,6 @@ export default function PageWords({ loaderData }: Route.ComponentProps) {
               onClick={() => setIsStatsModalOpen(true)}
             >
               <BarChart2 size={17} strokeWidth={1.7} />
-            </button>
-
-            <button
-              type="button"
-              className="wf-icon-btn h-8 w-8 min-[640px]:h-[34px] min-[640px]:w-[34px]"
-              aria-label={`当前主题：${themeLabel}，点击切换`}
-              title={`当前主题：${themeLabel}`}
-              onClick={cycleTheme}
-            >
-              {(() => {
-                const Icon = themeIcon;
-                return <Icon size={17} strokeWidth={1.7} />;
-              })()}
             </button>
           </div>
         </div>
