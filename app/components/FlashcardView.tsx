@@ -340,27 +340,25 @@ export function FlashcardView({
             borderColor: "var(--border)",
           }}
         >
-          <div className="flex flex-col items-start text-left">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-left">
             <h2
               className="wf-serif break-words text-[26px] leading-tight font-bold tracking-[-0.02em] min-[640px]:text-[32px] min-[960px]:text-[36px]"
               style={{ color: "var(--fg)" }}
             >
               {item.word}
             </h2>
-            <div className="mt-1.5">
-              <AudioControls
-                compact
-                word={item.word}
-                ukPronounce={uk}
-                usPronounce={us}
-                ukAudioUrl={atlas?.ukAudioUrl}
-                usAudioUrl={atlas?.usAudioUrl}
-              />
-            </div>
+            <AudioControls
+              compact
+              word={item.word}
+              ukPronounce={uk}
+              usPronounce={us}
+              ukAudioUrl={atlas?.ukAudioUrl}
+              usAudioUrl={atlas?.usAudioUrl}
+            />
           </div>
 
           <div
-            className="mt-3 space-y-2.5 border-t pt-3 min-[640px]:space-y-3.5"
+            className="mt-2.5 space-y-2.5 border-t pt-2.5 min-[640px]:mt-3 min-[640px]:space-y-3.5 min-[640px]:pt-3"
             style={{ borderColor: "var(--border)" }}
           >
             <div className="flex flex-row items-start gap-3 min-[640px]:gap-4">

@@ -3,7 +3,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
-    "build": "pnpm typecheck && react-router build",
+    "build": "node -e \"fs.rmSync('node_modules/.vite-child-compiler',{recursive:true,force:true})\" && pnpm typecheck && react-router build",
     "bundlecheck": "vite-bundle-visualizer",
     "cf-typegen": "wrangler types && react-router typegen",
     "check": "pnpm typecheck && pnpm build:app && wrangler deploy --dry-run",

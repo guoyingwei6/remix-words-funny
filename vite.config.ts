@@ -8,6 +8,28 @@ export default defineConfig({
   server: { port: 3001, strictPort: true },
   plugins: [
     cloudflare({ viteEnvironment: { name: "ssr" } }),
+    {
+      // @react-router/dev spins up an internal viteChildCompiler via createServer()
+      // (so env.command is always "serve", even during `react-router build`) and
+      // strips configureServer from every plugin (leaving CloudflareDevEnvironment
+      // without a Miniflare WebSocket). Detect it via cacheDir and disable SSR dep
+      // discovery so cached `.vite-child-compiler` metadata in Cloudflare Workers
+      // Builds never triggers a hot full-reload (`AssertionError: The WebSocket is undefined`).
+      name: "wf-disable-ssr-dep-discovery-on-build",
+      config(userConfig) {
+        if (userConfig.cacheDir === "node_modules/.vite-child-compiler") {
+          return {
+            environments: {
+              ssr: {
+                optimizeDeps: {
+                  noDiscovery: true,
+                },
+              },
+            },
+          };
+        }
+      },
+    },
     tailwindcss(),
     reactRouter(),
     tsconfigPaths(),
