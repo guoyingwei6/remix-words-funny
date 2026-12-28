@@ -2,7 +2,9 @@
   <img src="./public/favicon.svg" width="68" height="68" alt="WordsFunny Logo" />
   <h1>WordsFunny Serverless</h1>
   <p><strong>基于 Cloudflare Workers + D1 + R2 的零成本个人英语背词与词典工作台</strong></p>
-  <p><em>Zero-server, privacy-first personal English vocabulary &amp; FSRS flashcard workspace running on Cloudflare's free tier.</em></p>
+  <p>
+    <strong>简体中文</strong> · <a href="./docs/README.en.md">English</a>
+  </p>
   <p>
     <img src="https://img.shields.io/badge/Cloudflare-Workers%20%C2%B7%20D1%20%C2%B7%20R2-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers · D1 · R2" />
     <img src="https://img.shields.io/badge/React%20Router-v7%20SSR-CA4245?style=flat-square&logo=reactrouter&logoColor=white" alt="React Router v7 SSR" />
@@ -48,15 +50,13 @@
 | :---: | :---: |
 | ![WordsFunny 26 周永久打卡热力图与全周期累计曲线（暖纸白）](./docs/assets/stats-heatmap-light.webp) | ![WordsFunny 26 周永久打卡热力图与全周期累计曲线（深墨蓝）](./docs/assets/stats-heatmap-dark.webp) |
 
-> 注：截图使用模拟演示词库与学习记录生成，不含真实个人数据。
-
 <a id="why"></a>
 
 ## 💡 为什么做 Serverless 个人版？
 
-商业背词应用往往充斥着会员墙、广告与社交打卡噪音；而传统开源多用户方案通常需要 VPS、Docker、PostgreSQL、SMTP 邮件与站内账号系统，长期维护成本远超个人使用需求。
+市面上的背词 App 大多绕不开会员墙、广告和各种打卡社交；而很多开源词典站为了支持多用户，又得配齐 VPS、Docker、PostgreSQL 和发信服务——如果只是我自己每天背个单词，专门养一台服务器显然太重了。
 
-**WordsFunny Serverless** 基于 Cloudflare 原生栈重构为单用户工作台：**`0` 服务器月租**、**免写账号系统**，配合 **Cloudflare Access** 邮箱一次性 PIN 即可私密独享，手机与电脑通过边缘节点实时同步学习进度。
+所以我基于 [SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny) 改出了这个 Cloudflare Serverless 个人版：砍掉所有站内账号与社区模块，数据直接落在 Cloudflare D1 + R2 免费额度里（`0` 服务器月租），入口套一层 Cloudflare Access 邮箱一次性验证码就能私密独享，电脑和手机随时打开都是最新进度。
 
 | 对比维度 | 传统多用户自建方案 | WordsFunny Serverless 个人版 |
 | --- | --- | --- |
@@ -97,13 +97,13 @@ flowchart LR
 
 ## 🚀 5 分钟自托管概览
 
-1. **克隆分支并安装依赖**：`git clone --branch serverless https://github.com/guoyingwei6/remix-words-funny.git` 后执行 `pnpm install`。
+1. **克隆仓库并安装依赖**：`git clone https://github.com/guoyingwei6/remix-words-funny.git` 后执行 `pnpm install`。
 2. **创建 D1 并修改配置**：执行 `pnpm exec wrangler d1 create wordsfunny`，将返回的 `database_id` 填入 `wrangler.jsonc`，并替换为自己的域名（无自定义域名则删除 `routes` 字段）。
 3. **建表并导入词库**：执行 `pnpm db:migrate:remote`，运行 `scripts/build-d1-dataset.py` 生成并导入雅思或全量 81 本词库；如需插画与真人双音，再运行 `scripts/sync-word-atlas.py` 同步 R2 音画分片包。
 4. **自动部署与访问保护**：在 Cloudflare Workers Builds 关联自己的 GitHub `serverless` 分支并设置 `PNPM_VERSION = 11.16.0`；如需仅限本人访问，在入口开启 Cloudflare Access（One-time PIN）。
 
 > [!IMPORTANT]
-> 首次自行部署请勿直接使用仓库现有的 `wrangler.jsonc` 中的 `database_id` 与域名配置。已有生产部署升级至含 `0005` 迁移版本时，须先执行 `pnpm db:migrate:remote`，再推送新版本上线。
+> 仓库里的 `wrangler.jsonc` 填的是我自用的 D1 ID 与域名路由，Fork 部署前请务必替换成你自己账号下的配置（详见下方部署指南）。如果从旧版本升级到含 `0005` 迁移的版本，请先执行 `pnpm db:migrate:remote` 再推送新代码。
 
 ### 日常开发与发布
 
@@ -143,7 +143,10 @@ git push origin serverless
 
 ## 📄 许可协议与致谢
 
-- **本仓库许可**：`PolyForm-Noncommercial-1.0.0`（详见根目录 [LICENSE](LICENSE)）— 允许个人学习、修改与非商业自托管，**严禁用于任何商业化网站、付费服务或商业变现引流**。
-- **上游项目**：[SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny)（`package.json` 标注 MIT，根目录无独立 `LICENSE`）
-- **词库数据**：[kajweb/dict](https://github.com/kajweb/dict)（未见明确授权声明；公开再发布前请自行确认权利范围）
-- **记忆插画与真人音频**：[Word Atlas contributors](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）
+本项目采用 [`PolyForm-Noncommercial-1.0.0`](LICENSE) 非商用许可协议开源：欢迎拿去个人学习、二次修改，或部署在自己的 Cloudflare 账号下自用；**禁止用于任何商业化网站、付费服务或商业引流变现**。
+
+致谢以下开源项目与内容创作者：
+
+- [SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny)（MIT）：本项目的上游原版，感谢原作者打下的词典与前端基础。
+- [kajweb/dict](https://github.com/kajweb/dict)：81 本词书的原始词典数据来源（本仓库仅提供本地转换脚本，不直接分发词库文件）。
+- [designfuchen/word-atlas](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）：核心词的记忆插画、双语例句与真人发音资源。
