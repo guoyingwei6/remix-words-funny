@@ -80,7 +80,7 @@
 - [x] 推送到 `guoyingwei6/remix-words-funny` 的 `serverless` 分支
 - [x] 创建并迁移生产 D1 数据库 `wordsfunny`
 - [x] 导入完整 81 本词书、153,009 个单词，远程 D1 约 308.49 MB
-- [x] 部署 Cloudflare Worker 并绑定 `words.guoyingwei.top`
+- [x] 部署 Cloudflare Worker 并绑定自定义域名
 - [x] 禁用默认 `workers.dev` 入口，实测返回 404
 - [x] 在线验证词书列表、雅思词表、单词详情、设置弹窗和学习日历，控制台无错误
 - [x] 配置 Cloudflare Access：仅允许 `guoyingwei6@outlook.com`，应用与策略 Session Duration 均为 `1 month`，未登录访问实测跳转到 Access 登录页

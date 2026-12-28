@@ -1,31 +1,97 @@
-# WordsFunny（Cloudflare Serverless 版）
+<div align="center">
+  <img src="./public/favicon.svg" width="68" height="68" alt="WordsFunny Logo" />
+  <h1>WordsFunny Serverless</h1>
+  <p><strong>基于 Cloudflare Workers + D1 + R2 的零成本个人英语背词与词典工作台</strong></p>
+  <p><em>Zero-server, privacy-first personal English vocabulary &amp; FSRS flashcard workspace running on Cloudflare's free tier.</em></p>
+  <p>
+    <img src="https://img.shields.io/badge/Cloudflare-Workers%20%C2%B7%20D1%20%C2%B7%20R2-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers · D1 · R2" />
+    <img src="https://img.shields.io/badge/React%20Router-v7%20SSR-CA4245?style=flat-square&logo=reactrouter&logoColor=white" alt="React Router v7 SSR" />
+    <img src="https://img.shields.io/badge/Algorithm-FSRS%20Spaced%20Repetition-2E6F40?style=flat-square" alt="FSRS Spaced Repetition" />
+    <img src="https://img.shields.io/badge/%E8%AF%8D%E5%BA%93-81%20%E8%AF%8D%E4%B9%A6%20%C2%B7%20153%2C009%20%E8%AF%8D-3B6EA5?style=flat-square" alt="81 词书 · 153,009 词" />
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-6B7280?style=flat-square" alt="License: PolyForm-Noncommercial-1.0.0" /></a>
+  </p>
+  <p>
+    <a href="#preview">界面预览</a> ·
+    <a href="#why">为什么做个人版</a> ·
+    <a href="#features">核心特性</a> ·
+    <a href="#architecture">技术架构</a> ·
+    <a href="#self-host">5 分钟自托管</a> ·
+    <a href="#shortcuts">快捷键</a> ·
+    <a href="#license">许可与致谢</a>
+  </p>
+</div>
 
-基于 [SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny) 改造的个人英语词汇工作台，运行在 Cloudflare Workers + D1 + R2 上，无需 VPS、PostgreSQL、Docker 或站内账号系统。默认共享一份学习进度；如需限制仅本人访问，可在入口启用 Cloudflare Access。
+<a id="preview"></a>
 
-## 核心特性
+## 📸 界面预览
 
-- **14 分类词库**：覆盖 81 本词书、153,009 个词条，支持在学词书管理、正/乱序筛选与跨全库检索。
-- **跨词书 FSRS 复习**：按「忘了（10 分钟）/ 模糊（2 天）/ 记得（4 天）」排期，按天到期对齐东八区 `04:00` 换日线，词条记忆跨书同步。
-- **插画与真人朗读**：7,298 核心词提供记忆插画灯箱与 R2 英/美真人音；全部例句句首内置小喇叭按钮，无录音或异常自动回退有道 HTTPS / 浏览器语音。
-- **双栏词典与专注闪卡**：桌面双栏同屏、移动 `100dvh` 底部抽屉与安全区适配；支持遮罩自测、闪卡盲评秒切与页尾自动续页。
-- **中英双语检索**：支持前缀、词根/后缀包含匹配与中文释义检索，详情内英文词支持点击联动查词。
-- **永久打卡与三态主题**：顶栏「今日 N」胶囊直达双页签统计面板（学习热力图、累计曲线、每日新学/复习柱状图与防挂机专注时长），按东八区 `04:00` 换日；支持跟随系统、暖纸白与深墨蓝夜读主题。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-workspace-dark.webp" />
+  <img src="./docs/assets/desktop-workspace-light.webp" alt="WordsFunny 桌面端双栏背词与词典工作台" width="100%" />
+</picture>
 
-## 快捷键
+| 移动端沉浸专注闪卡（一屏免手划） | 永久打卡热力图与全周期趋势 |
+| :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mobile-flashcard-dark.webp" /><img src="./docs/assets/mobile-flashcard-light.webp" alt="WordsFunny 移动端沉浸专注闪卡" width="270" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/stats-heatmap-dark.webp" /><img src="./docs/assets/stats-heatmap-light.webp" alt="WordsFunny 永久打卡热力图与全周期趋势" width="560" /></picture> |
 
-| 按键 | 作用 |
-| --- | --- |
-| `J` / `↓` | 下一个单词 |
-| `K` / `↑` | 上一个单词 |
-| `Space` | 播放发音 / 揭晓当前释义 |
-| `A` / `S` / `D` | 忘了 / 模糊 / 记得（兼容 `1` / `2` / `3`，评完切下一词） |
-| `F` | 标记或取消已掌握（兼容 `4` / `M`） |
-| `Z` / `Ctrl+Z`（`⌘Z`） | 撤销上一步评分或掌握 |
-| `H` | 切换列表释义遮罩 |
-| `/` | 打开并聚焦搜索框 |
-| `Esc` | 关闭灯箱、弹窗、抽屉或搜索栏 |
+> 注：截图使用模拟演示词库与学习记录生成，不含真实个人数据。
 
-## 日常开发与发布
+<a id="why"></a>
+
+## 💡 为什么做 Serverless 个人版？
+
+商业背词应用往往充斥着会员墙、广告与社交打卡噪音；而传统开源多用户方案通常需要 VPS、Docker、PostgreSQL、SMTP 邮件与站内账号系统，长期维护成本远超个人使用需求。
+
+**WordsFunny Serverless** 基于 Cloudflare 原生栈重构为单用户工作台：**`0` 服务器月租**、**免写账号系统**，配合 **Cloudflare Access** 邮箱一次性 PIN 即可私密独享，手机与电脑通过边缘节点实时同步学习进度。
+
+| 对比维度 | 传统多用户自建方案 | WordsFunny Serverless 个人版 |
+| --- | --- | --- |
+| 托管成本 | 需持续付费 VPS + 数据库运维 | Cloudflare 免费额度即可运行（`0` 月租） |
+| 依赖组件 | Node.js + Docker + PostgreSQL + PM2 + SMTP | Cloudflare Workers + D1（+ 可选私有 R2） |
+| 鉴权与隐私 | 自建注册、登录、验证码、JWT 与找回密码 | 无站内账号；可选 Cloudflare Access 邮箱一次性 PIN |
+| 数据同步 | 依赖单机服务器与自配备份 | D1 全球读副本会话一致性，手机/电脑边缘实时同步 |
+| 干扰因素 | 社区评论、头像、投票、商业化会员与推送 | 纯粹个人词典与闪卡专注流，零广告零弹窗打扰 |
+
+<a id="features"></a>
+
+## ✨ 核心特性
+
+- **📚 14 大分类、81 本词书（153,009 词）**：覆盖雅思、托福、GRE、四六级、考研、专四专八、BEC、新概念、中高考等；支持在学词书管理、正/乱序筛选、中英双语检索（前缀 / 词根后缀包含 / 中文释义）与详情英文词即点联查。
+- **🧠 跨词书 FSRS 记忆调度**：词条记忆以规范化英文词头跨 81 本词书自动同步；按「忘了（`10 分钟`）/ 模糊（`2 天`）/ 记得（`4 天`）」动态排期与直接掌握，稳定性达标自动毕业，按天到期对齐东八区凌晨 `04:00` 学习日换日线。
+- **⚡「一秒一词」沉浸专注闪卡**：列表与闪卡共享「全部 / 未学 / 待复习 / 已掌握」全局状态通栏与轮次锁定进度（`1/N → N/N`），支持一键直切全库待复习；开刷（揭晓或评分）即自动收起顶栏与筛选通栏，揭晓后采用**词头与紧凑音标同行 + 左释义右 `104px` 插画**高密度排版，手机端无需上下滑动即可看全释义、插画、辨析与例句；内置单步撤销（`Z` / `⌘Z` / `↶`），移除打断式逐词弹窗。
+- **🎨 7,298 核心词记忆插画与真人双音**：私有 R2 分片直出记忆插画 WebP（点击放大高清灯箱）、英/美真人单词录音与雅思学术/日常语境双语例句整句朗读；其余词条自动无缝回退有道 HTTPS 发音与浏览器语音。
+- **📊 永久热力图、全周期累计曲线与防挂机时长**：顶栏「今日 N」胶囊一键打开双页签统计面板，提供 26 周学习热力图、默认置顶的累计学习曲线与每日新学/复习柱状图（支持 `14天 / 30天 / 90天 / 全部` 自适应首日维度）及活跃专注时长统计（`<= 60s` 交互窗口，切后台自动暂停）；内置跟随系统 / 暖纸白 / 深墨蓝三态主题。
+
+<a id="architecture"></a>
+
+## 🏗️ 技术架构
+
+```mermaid
+flowchart LR
+  Client["客户端（桌面双栏 / 手机沉浸闪卡）"] --> Access["Cloudflare Access（可选 · Email PIN）"]
+  Access --> Worker["Cloudflare Worker（React Router 7 SSR + tRPC v11）"]
+  Worker --> D1["Cloudflare D1（withSession 读副本 · 词库 / FSRS / 学习统计）"]
+  Worker --> R2["Cloudflare R2（atlas 音画分片 · HTTP Range 直出）"]
+```
+
+- **运行时与框架**：React Router 7 SSR + Cloudflare Workers + Static Assets（开启 `observability` 日志与链路追踪）
+- **数据与媒体层**：Cloudflare D1（SQLite，原生参数化 SQL 运行时查询；Drizzle ORM 仅用于 schema 与迁移）+ 可选私有 R2（`ATLAS_BUCKET` 绕过 D1 直出 `200`/`206` 音画分片）
+- **接口与状态**：tRPC v11 + TanStack React Query v5 + Jotai
+- **样式与字体**：Tailwind CSS 4 + 自托管 WOFF2（`Merriweather` 英文词头、`Schibsted Grotesk` 界面与音标）
+
+<a id="self-host"></a>
+
+## 🚀 5 分钟自托管概览
+
+1. **克隆分支并安装依赖**：`git clone --branch serverless https://github.com/guoyingwei6/remix-words-funny.git` 后执行 `pnpm install`。
+2. **创建 D1 并修改配置**：执行 `pnpm exec wrangler d1 create wordsfunny`，将返回的 `database_id` 填入 `wrangler.jsonc`，并替换为自己的域名（无自定义域名则删除 `routes` 字段）。
+3. **建表并导入词库**：执行 `pnpm db:migrate:remote`，运行 `scripts/build-d1-dataset.py` 生成并导入雅思或全量 81 本词库；如需插画与真人双音，再运行 `scripts/sync-word-atlas.py` 同步 R2 音画分片包。
+4. **自动部署与访问保护**：在 Cloudflare Workers Builds 关联自己的 GitHub `serverless` 分支并设置 `PNPM_VERSION = 11.16.0`；如需仅限本人访问，在入口开启 Cloudflare Access（One-time PIN）。
+
+> [!IMPORTANT]
+> 首次自行部署请勿直接使用仓库现有的 `wrangler.jsonc` 中的 `database_id` 与域名配置。已有生产部署升级至含 `0005` 迁移版本时，须先执行 `pnpm db:migrate:remote`，再推送新版本上线。
+
+### 日常开发与发布
 
 ```bash
 # 本地开发（先按部署指南初始化本地 D1）
@@ -38,16 +104,32 @@ pnpm check
 git push origin serverless
 ```
 
-> 首次自行部署前请勿直接使用仓库现有的 `wrangler.jsonc`，须替换其中的 D1 ID 与域名。已有生产部署升级至含 `0005` 迁移版本时，须先执行 `pnpm db:migrate:remote`，再推送上线。
-
-## 详细文档
+### 详细文档
 
 - [部署与数据初始化指南](docs/deployment.md)：环境准备、`wrangler.jsonc` 配置、D1 词库与 R2 音画包导入、Cloudflare Workers Builds 自动部署、Cloudflare Access 鉴权
 - [架构设计与上游差异](docs/architecture.md)：与上游多用户版差异对照、D1 读副本会话一致性、R2 无 D1 媒体直出与前端性能优化细节
 
-## 致谢与许可
+<a id="shortcuts"></a>
 
-- 本仓库许可：`PolyForm-Noncommercial-1.0.0`：本仓库应用源码与构建脚本仅限个人学习、修改与非商业自部署，禁止任何商业化网站、收费服务或商业成果转化；详见根目录 [LICENSE](LICENSE)
-- 上游项目：[SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny)（`package.json` 标注 MIT，根目录无独立 `LICENSE`）
-- 词库数据：[kajweb/dict](https://github.com/kajweb/dict)（未见明确授权声明；公开再发布前请自行确认权利范围）
-- 记忆插画与真人音频：[Word Atlas contributors](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）
+## ⌨️ 快捷键
+
+| 按键 | 作用 |
+| --- | --- |
+| `J` / `↓` | 下一个单词 |
+| `K` / `↑` | 上一个单词 |
+| `Space` | 播放发音 / 揭晓当前释义 |
+| `A` / `S` / `D` | 忘了 / 模糊 / 记得（兼容 `1` / `2` / `3`，评完切下一词） |
+| `F` | 标记或取消已掌握（兼容 `4` / `M`） |
+| `Z` / `Ctrl+Z`（`⌘Z`） | 撤销上一步评分或掌握 |
+| `H` | 切换列表释义遮罩 |
+| `/` | 打开并聚焦搜索框 |
+| `Esc` | 关闭弹窗 / 抽屉 / 搜索栏，或在闪卡专注模式下展开顶栏 |
+
+<a id="license"></a>
+
+## 📄 许可协议与致谢
+
+- **本仓库许可**：`PolyForm-Noncommercial-1.0.0`（详见根目录 [LICENSE](LICENSE)）— 允许个人学习、修改与非商业自托管，**严禁用于任何商业化网站、付费服务或商业变现引流**。
+- **上游项目**：[SteveSuv/remix-words-funny](https://github.com/SteveSuv/remix-words-funny)（`package.json` 标注 MIT，根目录无独立 `LICENSE`）
+- **词库数据**：[kajweb/dict](https://github.com/kajweb/dict)（未见明确授权声明；公开再发布前请自行确认权利范围）
+- **记忆插画与真人音频**：[Word Atlas contributors](https://github.com/designfuchen/word-atlas)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）

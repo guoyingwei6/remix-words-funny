@@ -20,7 +20,7 @@ pnpm install
 
 ## 2. 修改 `wrangler.jsonc`
 
-> **不要直接使用仓库现有的 `wrangler.jsonc` 部署。** 其中的 D1 ID 与 `words.guoyingwei.top` 属于维护者的生产环境，其他 Cloudflare 账号无权使用。
+> **不要直接使用仓库现有的 `wrangler.jsonc` 部署。** 其中的 D1 ID 与自定义域名属于维护者的生产环境，其他 Cloudflare 账号无权使用。
 
 | 配置项 | 是否必改 | 说明 |
 | --- | --- | --- |
