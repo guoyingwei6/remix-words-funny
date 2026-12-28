@@ -21,18 +21,32 @@
   </p>
 </div>
 
-<a id="preview"></a>
-
-## 📸 界面预览
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-workspace-dark.webp" />
   <img src="./docs/assets/desktop-workspace-light.webp" alt="WordsFunny 桌面端双栏背词与词典工作台" width="100%" />
 </picture>
 
-| 移动端沉浸专注闪卡（一屏免手划） | 永久打卡热力图与全周期趋势 |
+<a id="preview"></a>
+
+## 📸 界面预览（暖纸白 & 深墨蓝双主题）
+
+### 桌面端双栏词典与 FSRS 工作台
+
+| 暖纸白（日间阅读） | 深墨蓝（夜读护眼） |
 | :---: | :---: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mobile-flashcard-dark.webp" /><img src="./docs/assets/mobile-flashcard-light.webp" alt="WordsFunny 移动端沉浸专注闪卡" width="270" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/stats-heatmap-dark.webp" /><img src="./docs/assets/stats-heatmap-light.webp" alt="WordsFunny 永久打卡热力图与全周期趋势" width="560" /></picture> |
+| ![WordsFunny 桌面端双栏词典与 FSRS 工作台（暖纸白）](./docs/assets/desktop-workspace-light.webp) | ![WordsFunny 桌面端双栏词典与 FSRS 工作台（深墨蓝）](./docs/assets/desktop-workspace-dark.webp) |
+
+### 移动端「一秒一词」沉浸专注闪卡（一屏免手划）
+
+| 暖纸白（日间阅读） | 深墨蓝（夜读护眼） |
+| :---: | :---: |
+| <img src="./docs/assets/mobile-flashcard-light.webp" alt="WordsFunny 移动端沉浸专注闪卡（暖纸白）" width="280" /> | <img src="./docs/assets/mobile-flashcard-dark.webp" alt="WordsFunny 移动端沉浸专注闪卡（深墨蓝）" width="280" /> |
+
+### 26 周永久打卡热力图与全周期累计曲线
+
+| 暖纸白（日间阅读） | 深墨蓝（夜读护眼） |
+| :---: | :---: |
+| ![WordsFunny 26 周永久打卡热力图与全周期累计曲线（暖纸白）](./docs/assets/stats-heatmap-light.webp) | ![WordsFunny 26 周永久打卡热力图与全周期累计曲线（深墨蓝）](./docs/assets/stats-heatmap-dark.webp) |
 
 > 注：截图使用模拟演示词库与学习记录生成，不含真实个人数据。
 
