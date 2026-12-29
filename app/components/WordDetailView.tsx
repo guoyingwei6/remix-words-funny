@@ -16,6 +16,7 @@ import {
   isSearchOpenAtom,
   isWordDrawerOpenAtom,
   lightboxImageAtom,
+  searchScopeAtom,
   searchWordAtom,
 } from "~/common/store";
 import type { FsrsGrade, IWordBundle } from "~/common/types";
@@ -25,6 +26,77 @@ import {
 } from "~/hooks/useWordDoneMutation";
 import { AudioControls } from "./AudioControls";
 import { LinkWord } from "./LinkWord";
+
+const REMEMBER_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "not",
+  "from",
+  "into",
+  "that",
+  "this",
+  "are",
+  "was",
+  "were",
+  "has",
+  "have",
+  "had",
+  "one",
+  "two",
+  "all",
+  "can",
+  "out",
+  "off",
+  "you",
+  "your",
+  "his",
+  "her",
+  "its",
+  "our",
+  "who",
+  "why",
+  "how",
+  "but",
+  "too",
+  "very",
+  "like",
+  "just",
+  "more",
+  "some",
+  "only",
+  "also",
+  "than",
+  "then",
+  "when",
+  "word",
+  "root",
+]);
+
+function renderLinkedRemember(
+  remember: string,
+  currentWord: string,
+  onLookup: (keyword: string) => void,
+) {
+  const currentLower = currentWord.trim().toLowerCase();
+  return remember.split(/([A-Za-z]{3,})/g).map((part, idx) => {
+    if (!/^[A-Za-z]{3,}$/.test(part)) return part;
+    const lower = part.toLowerCase();
+    if (lower === currentLower || REMEMBER_STOPWORDS.has(lower)) return part;
+    return (
+      <button
+        key={idx}
+        type="button"
+        className="wf-link-word font-medium"
+        title={`在当前词书中查找含「${lower}」的同根/同类词`}
+        onClick={() => onLookup(lower)}
+      >
+        {part}
+      </button>
+    );
+  });
+}
 
 export function WordDetailView({
   bundle,
@@ -53,6 +125,7 @@ export function WordDetailView({
   isUndoing?: boolean;
   onUndo?: () => void;
 }) {
+  const setSearchScope = useSetAtom(searchScopeAtom);
   const setSearchWord = useSetAtom(searchWordAtom);
   const setIsSearchOpen = useSetAtom(isSearchOpenAtom);
   const setIsWordDrawerOpen = useSetAtom(isWordDrawerOpenAtom);
@@ -163,9 +236,12 @@ export function WordDetailView({
       : "";
   const isDueNow = reviewBadge === "待复习";
 
-  const metaParts: string[] = [];
-  if (atlas?.cefr) metaParts.push(`CEFR ${atlas.cefr}`);
-  if (atlas?.topicZh) metaParts.push(atlas.topicZh);
+  const triggerBookSearch = (keyword: string) => {
+    setSearchScope("book");
+    setSearchWord(keyword);
+    setIsSearchOpen(true);
+    setIsWordDrawerOpen(false);
+  };
 
   const atlasExamples = atlas?.examples ?? [];
   const hasAnySentences = atlasExamples.length > 0 || extraSentences.length > 0;
@@ -314,7 +390,34 @@ export function WordDetailView({
                   className="mt-1 text-[13px] leading-relaxed"
                   style={{ color: "var(--muted)" }}
                 >
-                  {metaParts.length > 0 ? `${metaParts.join(" · ")} · ` : null}
+                  {atlas?.cefr ? (
+                    <>
+                      <button
+                        type="button"
+                        className="wf-link-word"
+                        title="查看当前词书中同 CEFR 等级单词"
+                        onClick={() =>
+                          triggerBookSearch(`CEFR:${atlas.cefr.toUpperCase()}`)
+                        }
+                      >
+                        {`CEFR ${atlas.cefr}`}
+                      </button>
+                      {" · "}
+                    </>
+                  ) : null}
+                  {atlas?.topicZh ? (
+                    <>
+                      <button
+                        type="button"
+                        className="wf-link-word"
+                        title="查看当前词书中同主题单词"
+                        onClick={() => triggerBookSearch(`#${atlas.topicZh}`)}
+                      >
+                        {`#${atlas.topicZh}`}
+                      </button>
+                      {" · "}
+                    </>
+                  ) : null}
                   <Link
                     to={href("/:bookSlug/words", { bookSlug: word.bookSlug })}
                     onClick={() => {
@@ -336,6 +439,17 @@ export function WordDetailView({
                         }}
                       >
                         {reviewBadge}
+                      </span>
+                    </>
+                  ) : null}
+                  {memory.lapses >= 2 ? (
+                    <>
+                      {" · "}
+                      <span
+                        className="wf-tabular"
+                        style={{ color: "var(--muted)" }}
+                      >
+                        {`曾忘 ${memory.lapses} 次`}
                       </span>
                     </>
                   ) : null}
@@ -401,7 +515,11 @@ export function WordDetailView({
                 >
                   助记
                 </span>
-                {word.remember}
+                {renderLinkedRemember(
+                  word.remember,
+                  word.word,
+                  triggerBookSearch,
+                )}
               </p>
             ) : null}
           </div>

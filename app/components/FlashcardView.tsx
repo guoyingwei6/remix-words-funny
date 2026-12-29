@@ -196,6 +196,7 @@ export function FlashcardView({
         : "未学";
   const isDueNow = statusText === "待复习";
   const hasNoteBlock = Boolean(atlas?.tip || remember);
+  const lapses = bundle?.memory.lapses ?? item.lapses ?? 0;
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-[700px] flex-col px-3.5 pt-2 pb-[calc(env(safe-area-inset-bottom)+10px)] min-[640px]:px-5 min-[640px]:py-4 min-[960px]:p-6">
@@ -249,6 +250,19 @@ export function FlashcardView({
           >
             {statusText}
           </span>
+          {lapses >= 2 ? (
+            <>
+              <span aria-hidden="true" style={{ color: "var(--muted)" }}>
+                ·
+              </span>
+              <span
+                className="wf-tabular shrink-0"
+                style={{ color: "var(--muted)" }}
+              >
+                {`曾忘 ${lapses} 次`}
+              </span>
+            </>
+          ) : null}
           {canUndo && onUndo ? (
             <button
               type="button"

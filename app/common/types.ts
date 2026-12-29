@@ -94,6 +94,7 @@ export type IWordRow = {
   isDone: boolean;
   memoryStatus: MemoryStatus;
   dueAt: number | null;
+  lapses?: number;
   transPreview: string;
 };
 
@@ -123,7 +124,7 @@ export type ISearchScope = "book" | "all";
 export type ISearchWordsPage = {
   items: IWordRow[];
   nextCursor: number | null;
-  mode: "zh" | "prefix" | "contains" | "empty";
+  mode: "zh" | "prefix" | "contains" | "topic" | "cefr" | "empty";
 };
 
 export type IWordTranslation = {

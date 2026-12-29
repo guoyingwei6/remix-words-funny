@@ -66,6 +66,29 @@ const TOPIC_ZH_MAP: Record<string, string> = {
   history: "历史",
 };
 
+const TOPIC_LOOKUP_MAP: Record<string, string> = Object.fromEntries(
+  Object.entries(TOPIC_ZH_MAP).flatMap(([en, zh]) => [
+    [en.toLowerCase(), en],
+    [zh, en],
+  ]),
+);
+
+const DUE_CURSOR_STRIDE = 10_000_000;
+const DUE_MAX_LAPSES = 99_999;
+
+function encodeDueCursor(lapses: number, id: number): number {
+  const clamped = Math.max(0, Math.min(DUE_MAX_LAPSES, Math.floor(lapses)));
+  return (clamped + 1) * DUE_CURSOR_STRIDE + id;
+}
+
+function decodeDueCursor(cursor: number): { lapses: number; id: number } | null {
+  if (cursor < DUE_CURSOR_STRIDE) return null;
+  return {
+    lapses: Math.floor(cursor / DUE_CURSOR_STRIDE) - 1,
+    id: cursor % DUE_CURSOR_STRIDE,
+  };
+}
+
 let cachedBooksCatalog: IBookCatalogItem[] | null = null;
 let cachedBooksCatalogAt = 0;
 
@@ -226,6 +249,7 @@ function normalizeWordRow(raw: Record<string, unknown>): IWordRow {
     isDone: memoryStatus === "mastered",
     memoryStatus,
     dueAt: raw.dueAt != null ? Number(raw.dueAt) : null,
+    lapses: Number(raw.lapses ?? 0),
     transPreview: String(raw.transPreview ?? ""),
   };
 }
@@ -427,47 +451,90 @@ export async function getWordsPage(
 
   let res: D1Result<Record<string, unknown>>;
   if (params.tab === "DUE" && dueScope === "all") {
-    res = await db
-      .prepare(
-        `WITH due_rep AS (
-           SELECT wm.wordLower,
-                  wm.status AS memoryStatus,
-                  wm.dueAt AS dueAt,
-                  COALESCE(MIN(CASE WHEN w.bookSlug = ?2 THEN w.id END), MIN(w.id)) AS repId
-           FROM "WordMemory" wm
-           INNER JOIN "Word" w ON w.word = wm.wordLower COLLATE NOCASE
-           WHERE wm.status = 'review' AND wm.dueAt <= ?1
-           GROUP BY wm.wordLower
-         )
-         SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                d.memoryStatus, d.dueAt, ${TRANS_PREVIEW_SQL}
-         FROM due_rep d
-         INNER JOIN "Word" w ON w.id = d.repId
-         INNER JOIN "Book" b ON b.slug = w.bookSlug
-         WHERE d.repId > ?3
-         ORDER BY d.repId ASC
-         LIMIT ?4`,
-      )
-      .bind(nowMs, params.bookSlug, afterId, limit)
-      .all<Record<string, unknown>>();
+    const decoded = decodeDueCursor(afterId);
+    res =
+      decoded === null
+        ? await db
+            .prepare(
+              `WITH due_rep AS (
+                 SELECT wm.wordLower,
+                        wm.status AS memoryStatus,
+                        wm.dueAt AS dueAt,
+                        MAX(COALESCE(wm.lapses, 0)) AS lapses,
+                        COALESCE(MIN(CASE WHEN w.bookSlug = ?2 THEN w.id END), MIN(w.id)) AS repId
+                 FROM "WordMemory" wm
+                 INNER JOIN "Word" w ON w.word = wm.wordLower COLLATE NOCASE
+                 WHERE wm.status = 'review' AND wm.dueAt <= ?1
+                 GROUP BY wm.wordLower
+               )
+               SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                      d.memoryStatus, d.dueAt, d.lapses, ${TRANS_PREVIEW_SQL}
+               FROM due_rep d
+               INNER JOIN "Word" w ON w.id = d.repId
+               INNER JOIN "Book" b ON b.slug = w.bookSlug
+               ORDER BY d.lapses DESC, d.repId ASC
+               LIMIT ?3`,
+            )
+            .bind(nowMs, params.bookSlug, limit)
+            .all<Record<string, unknown>>()
+        : await db
+            .prepare(
+              `WITH due_rep AS (
+                 SELECT wm.wordLower,
+                        wm.status AS memoryStatus,
+                        wm.dueAt AS dueAt,
+                        MAX(COALESCE(wm.lapses, 0)) AS lapses,
+                        COALESCE(MIN(CASE WHEN w.bookSlug = ?2 THEN w.id END), MIN(w.id)) AS repId
+                 FROM "WordMemory" wm
+                 INNER JOIN "Word" w ON w.word = wm.wordLower COLLATE NOCASE
+                 WHERE wm.status = 'review' AND wm.dueAt <= ?1
+                 GROUP BY wm.wordLower
+               )
+               SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                      d.memoryStatus, d.dueAt, d.lapses, ${TRANS_PREVIEW_SQL}
+               FROM due_rep d
+               INNER JOIN "Word" w ON w.id = d.repId
+               INNER JOIN "Book" b ON b.slug = w.bookSlug
+               WHERE (d.lapses < ?3 OR (d.lapses = ?3 AND d.repId > ?4))
+               ORDER BY d.lapses DESC, d.repId ASC
+               LIMIT ?5`,
+            )
+            .bind(nowMs, params.bookSlug, decoded.lapses, decoded.id, limit)
+            .all<Record<string, unknown>>();
   } else if (params.tab === "DUE") {
-    res = await db
-      .prepare(
-        `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                wm.status AS memoryStatus, wm.dueAt AS dueAt, ${TRANS_PREVIEW_SQL}
-         FROM "Word" w
-         INNER JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
-         WHERE w.bookSlug = ?1 AND wm.status = 'review' AND wm.dueAt <= ?2 AND w.id > ?3
-         ORDER BY w.id ASC
-         LIMIT ?4`,
-      )
-      .bind(params.bookSlug, nowMs, afterId, limit)
-      .all<Record<string, unknown>>();
+    const decoded = decodeDueCursor(afterId);
+    res =
+      decoded === null
+        ? await db
+            .prepare(
+              `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                      wm.status AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses, ${TRANS_PREVIEW_SQL}
+               FROM "Word" w
+               INNER JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+               WHERE w.bookSlug = ?1 AND wm.status = 'review' AND wm.dueAt <= ?2
+               ORDER BY COALESCE(wm.lapses, 0) DESC, w.id ASC
+               LIMIT ?3`,
+            )
+            .bind(params.bookSlug, nowMs, limit)
+            .all<Record<string, unknown>>()
+        : await db
+            .prepare(
+              `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                      wm.status AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses, ${TRANS_PREVIEW_SQL}
+               FROM "Word" w
+               INNER JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+               WHERE w.bookSlug = ?1 AND wm.status = 'review' AND wm.dueAt <= ?2
+                 AND (COALESCE(wm.lapses, 0) < ?3 OR (COALESCE(wm.lapses, 0) = ?3 AND w.id > ?4))
+               ORDER BY COALESCE(wm.lapses, 0) DESC, w.id ASC
+               LIMIT ?5`,
+            )
+            .bind(params.bookSlug, nowMs, decoded.lapses, decoded.id, limit)
+            .all<Record<string, unknown>>();
   } else if (params.tab === "DONE") {
     res = await db
       .prepare(
         `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                wm.status AS memoryStatus, wm.dueAt AS dueAt, ${TRANS_PREVIEW_SQL}
+                wm.status AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses, ${TRANS_PREVIEW_SQL}
          FROM "Word" w
          INNER JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
          WHERE w.bookSlug = ?1 AND wm.status = 'mastered' AND w.id > ?2
@@ -480,7 +547,7 @@ export async function getWordsPage(
     res = await db
       .prepare(
         `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                'new' AS memoryStatus, NULL AS dueAt, ${TRANS_PREVIEW_SQL}
+                'new' AS memoryStatus, NULL AS dueAt, 0 AS lapses, ${TRANS_PREVIEW_SQL}
          FROM "Word" w
          LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
          WHERE w.bookSlug = ?1 AND wm.wordLower IS NULL AND w.id > ?2
@@ -493,7 +560,7 @@ export async function getWordsPage(
     res = await db
       .prepare(
         `SELECT w.id, w.bookSlug, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, ${TRANS_PREVIEW_SQL}
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses, ${TRANS_PREVIEW_SQL}
          FROM "Word" w
          LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
          WHERE w.bookSlug = ?1 AND w.id > ?2
@@ -507,8 +574,13 @@ export async function getWordsPage(
   const rows = (res.results ?? []).map(normalizeWordRow);
   const hasMore = rows.length > PAGE_SIZE;
   const items = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
+  const lastItem = items[items.length - 1];
   const nextCursor =
-    hasMore && items.length > 0 ? items[items.length - 1].id : null;
+    hasMore && lastItem
+      ? params.tab === "DUE"
+        ? encodeDueCursor(lastItem.lapses ?? 0, lastItem.id)
+        : lastItem.id
+      : null;
 
   return { items, nextCursor };
 }
@@ -720,6 +792,79 @@ export async function searchWords(
   const offset = cursor * PAGE_SIZE;
   const limit = PAGE_SIZE + 1;
   const bookSlug = (params.bookSlug ?? "").trim();
+
+  const runAtlasFilter = async (
+    mode: "cefr" | "topic",
+    wherePredicate: string,
+    filterValue: string,
+  ): Promise<ISearchWordsPage> => {
+    const isBookScoped = params.scope === "book" && Boolean(bookSlug);
+    const res = isBookScoped
+      ? await db
+          .prepare(
+            `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                    COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
+                    ${TRANS_PREVIEW_SQL}
+             FROM "Word" w
+             INNER JOIN "Book" b ON b.slug = w.bookSlug
+             INNER JOIN "WordAtlas" wa ON wa.wordLower = w.word COLLATE NOCASE
+             LEFT JOIN "WordMemory" wm ON wm.wordLower = w.word COLLATE NOCASE
+             WHERE w.bookSlug = ?1 AND ${wherePredicate} = ?2
+             ORDER BY w.id ASC
+             LIMIT ?3 OFFSET ?4`,
+          )
+          .bind(bookSlug, filterValue, limit, offset)
+          .all<Record<string, unknown>>()
+      : await db
+          .prepare(
+            `WITH atlas_rep AS (
+               SELECT wa.wordLower,
+                      COALESCE(MIN(CASE WHEN w.bookSlug = ?2 THEN w.id END), MIN(w.id)) AS repId
+               FROM "WordAtlas" wa
+               INNER JOIN "Word" w ON w.word = wa.wordLower COLLATE NOCASE
+               WHERE ${wherePredicate} = ?1
+               GROUP BY wa.wordLower
+             )
+             SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
+                    COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
+                    ${TRANS_PREVIEW_SQL}
+             FROM atlas_rep ar
+             INNER JOIN "Word" w ON w.id = ar.repId
+             INNER JOIN "Book" b ON b.slug = w.bookSlug
+             LEFT JOIN "WordMemory" wm ON wm.wordLower = ar.wordLower COLLATE NOCASE
+             ORDER BY (w.bookSlug = ?2) DESC, w.word COLLATE NOCASE ASC, w.id ASC
+             LIMIT ?3 OFFSET ?4`,
+          )
+          .bind(filterValue, bookSlug, limit, offset)
+          .all<Record<string, unknown>>();
+
+    const rows = (res.results ?? []).map(normalizeWordRow);
+    const hasMore = rows.length > PAGE_SIZE;
+    return {
+      items: hasMore ? rows.slice(0, PAGE_SIZE) : rows,
+      nextCursor: hasMore ? cursor + 1 : null,
+      mode,
+    };
+  };
+
+  // Match CEFR before Topic so `#C1` resolves to CEFR level instead of topic lookup
+  const cefrMatch = /^(?:#|cefr[:：\s]+)(A1|A2|B1|B2|C1|C2)$/i.exec(raw);
+  if (cefrMatch) {
+    return runAtlasFilter(
+      "cefr",
+      "UPPER(wa.cefr)",
+      cefrMatch[1].toUpperCase(),
+    );
+  }
+
+  const topicMatch = /^(?:#|主题[:：\s]*|topic[:：\s]*)(.+)$/i.exec(raw);
+  if (topicMatch) {
+    const resolvedTopic = TOPIC_LOOKUP_MAP[topicMatch[1].trim().toLowerCase()];
+    if (resolvedTopic) {
+      return runAtlasFilter("topic", "LOWER(wa.topic)", resolvedTopic);
+    }
+  }
+
   const escaped = escapeLike(raw);
   const lower = raw.toLowerCase();
   const escapedLower = escapeLike(lower);
@@ -729,7 +874,7 @@ export async function searchWords(
     const isBookScoped = params.scope === "book" && Boolean(bookSlug);
     const sql = isBookScoped
       ? `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
                 ${TRANS_PREVIEW_SQL}
          FROM "Word" w
          INNER JOIN "Book" b ON b.slug = w.bookSlug
@@ -740,7 +885,7 @@ export async function searchWords(
          ORDER BY w.word COLLATE NOCASE ASC, w.id ASC
          LIMIT ?3 OFFSET ?4`
       : `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
                 ${TRANS_PREVIEW_SQL}
          FROM "Translation" t
          INNER JOIN "Word" w ON w.slug = t.wordSlug
@@ -777,7 +922,7 @@ export async function searchWords(
     const res = await db
       .prepare(
         `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
                 ${TRANS_PREVIEW_SQL}
          FROM "Word" w
          INNER JOIN "Book" b ON b.slug = w.bookSlug
@@ -811,7 +956,7 @@ export async function searchWords(
     const containsRes = await db
       .prepare(
         `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+                COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
                 ${TRANS_PREVIEW_SQL}
          FROM "Word" w
          INNER JOIN "Book" b ON b.slug = w.bookSlug
@@ -854,7 +999,7 @@ export async function searchWords(
   const prefixRes = await db
     .prepare(
       `SELECT w.id, w.bookSlug, b.name AS bookName, w.slug, w.word, w.usPronounce, w.ukPronounce, w.remember,
-              COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt,
+              COALESCE(wm.status, 'new') AS memoryStatus, wm.dueAt AS dueAt, COALESCE(wm.lapses, 0) AS lapses,
               ${TRANS_PREVIEW_SQL}
        FROM "Word" w
        INNER JOIN "Book" b ON b.slug = w.bookSlug

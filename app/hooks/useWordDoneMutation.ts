@@ -516,6 +516,7 @@ function resolveWordInfo(
                   status: row.memoryStatus,
                   dueAt: row.dueAt,
                   reps: row.memoryStatus === "new" ? 0 : 1,
+                  lapses: row.lapses ?? 0,
                 };
                 prevMemoryForDelta = rowMemory;
                 if (row.memoryStatus !== "review") {
@@ -582,6 +583,7 @@ function applyOptimisticWordState(
             isDone: nextDone,
             memoryStatus: nextMemory.status,
             dueAt: nextMemory.dueAt,
+            lapses: nextMemory.lapses,
           });
         }
       });
@@ -615,6 +617,7 @@ function applyOptimisticWordState(
           isDone: nextDone,
           memoryStatus: nextMemory.status,
           dueAt: nextMemory.dueAt,
+          lapses: nextMemory.lapses,
         };
       }),
     }));

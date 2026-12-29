@@ -137,6 +137,14 @@ done
 
 实测完整库导入精确 schema 后约 295 MiB，低于 D1 免费版 500 MB 上限；若需更低占用，可使用 `ielts` 模式。
 
+### 数据库备份与时光回溯（可选）
+
+所有词库与学习进度都存在你自己账号的 Cloudflare D1 里，D1 本身自带 30 天 Time Travel 时光回溯恢复能力，所以网页端没有塞进低频的 CSV/打印导出按钮。平时如果想额外留一份本地快照，一条命令就能把远端库完整导出：
+
+```bash
+pnpm exec wrangler d1 export wordsfunny --remote --output=backup.sql
+```
+
 ## 4. 可选：导入 Word Atlas 插画与真人语音包（R2 + D1）
 
 执行完 `pnpm db:migrate:remote` 后，如需启用 `512×512` 记忆插画、7,298 核心词英/美真人发音、分层双语例句/用法辨析及例句整句朗读，可运行：
