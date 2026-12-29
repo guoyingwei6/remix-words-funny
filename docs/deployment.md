@@ -1,4 +1,4 @@
-[← 返回 README](../README.md)
+[← 返回中文 README](../README.md) · [English README](./README.en.md)
 
 # 部署与数据初始化指南
 

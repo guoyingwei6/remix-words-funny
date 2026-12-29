@@ -58,23 +58,26 @@ Most vocabulary apps come wrapped in paywalls, ads, and social streak noise, whi
 
 All in-app account and community modules are gone. Your data lives directly inside Cloudflare D1 and R2 on the free tier (`$0`/month hosting), an optional Cloudflare Access one-time email PIN locks the site to you alone, and desktop and mobile stay synced at the edge wherever you open it.
 
+I also kept the feature set intentionally restrained — no spelling mini-games, cluttered menus, or web CSV/print export buttons. Your study data already lives in your own Cloudflare D1 SQLite database with built-in 30-day Time Travel recovery and one-line `wrangler d1 export` backups, leaving all screen space and shortcuts for the dual-pane dictionary and "1-second-per-word" Focus Mode flashcards.
+
 | Aspect | Traditional Multi-User Self-Hosting | WordsFunny Serverless Personal Edition |
 | --- | --- | --- |
 | Hosting Cost | Ongoing VPS fees + database maintenance | Runs on Cloudflare's free tier (`$0`/month) |
 | Moving Parts | Node.js + Docker + PostgreSQL + PM2 + SMTP | Cloudflare Workers + D1 (+ optional private R2) |
 | Auth & Privacy | Custom sign-up, login, verification codes, JWT, password resets | No in-app accounts; optional Cloudflare Access email PIN |
 | Edge Sync | Single-origin server + manual backups | D1 Global Read Replication session consistency across devices |
-| Distractions | Comments, avatars, voting, upsells, and streak spam | Pure personal dictionary and flashcard flow — zero ads, zero popups |
+| Distractions | Comments, avatars, voting, upsells, and streak spam | Focused personal dictionary & flashcard flow — zero ads, zero popups, zero mini-game clutter |
 
 <a id="features"></a>
 
 ## ✨ Key Features
 
-- **📚 14 Categories, 81 Books (153,009 Words)**: Covers IELTS, TOEFL, GRE, CET-4/6, KaoYan, TEM-4/8, BEC, New Concept English, Gaokao, and more. Manage active books, toggle sequential or shuffled order, search in both English and Chinese (prefix, substring/affix, and Chinese glosses), and click any English word inside a definition to look it up on the spot.
-- **🧠 Cross-Book FSRS Spaced Repetition**: Review state is keyed by normalized headword and synced automatically across all 81 books. Grade words with **Again (`10m`) / Hard (`2d`) / Good (`4d`)** or mark them mastered directly; mature cards graduate automatically, and daily due dates roll over at `04:00` UTC+8.
-- **⚡ "1-Second-Per-Word" Immersive Focus Mode Flashcards**: Both List and Flashcard views share a global **All / Unlearned / Due / Mastered** filter bar with locked round progress (`1/N → N/N`) and one-tap jump to global due cards. As soon as you reveal or grade a card, the header and filter bar collapse automatically into a high-density revealed layout — **headword + compact IPA on one row, meanings beside a `104px` illustration** — so everything from meaning and illustration to usage tips and examples fits on one mobile screen with no scrolling. Includes single-step Undo (`Z` / `⌘Z` / `↶`) with zero toast interruptions.
+- **📚 14 Categories, 81 Books (153,009 Words)**: Covers IELTS, TOEFL, GRE, CET-4/6, KaoYan, TEM-4/8, BEC, New Concept English, Gaokao, and more. Manage active books, browse in sequential or shuffled order, and search in both English and Chinese (prefix, substring/affix, and Chinese glosses).
+- **🔗 One-Click Reverse Lookup for Topics, CEFR & Roots**: Click any `CEFR` level (e.g. `CEFR C1`), `#topic` (19 high-frequency contexts such as `#环境`), English root/affix inside the mnemonic notes, or English word in definitions/examples to find related words immediately. Lookups default to the current book, with a one-tap toggle to deduplicated global search (`#环境` and `CEFR:C1` work directly in the search bar too) or Flashcard mode to drill the entire group.
+- **🧠 Cross-Book FSRS & Stubborn-Word Priority Queue**: Review state is keyed by normalized headword and synced automatically across all 81 books. Grade words with **Again (`10m`) / Hard (`2d`) / Good (`4d`)** or mark them mastered directly; mature cards graduate automatically, and daily due dates roll over at `04:00` UTC+8. There's no redundant "Mistakes" tab — **Due** automatically floats frequently missed words to the top (sorted by lapses descending) and quietly notes `曾忘 N 次` only in the detail metadata row and flashcard header when `lapses >= 2`, keeping the word list clean.
+- **⚡ "1-Second-Per-Word" Immersive Focus Mode Flashcards**: Both List and Flashcard views share a global **All / Unlearned / Due / Mastered** filter bar with locked round progress (`1/N → N/N`) and one-tap jump to global due cards once a book is cleared. Revealing or grading a card collapses the header and filter bar automatically (`Esc`, `/`, or the top-right icon restores them) into a high-density revealed layout — **headword + compact IPA on one row, meanings beside a `104px` illustration** — fitting meanings, illustration, usage tips, and examples on one mobile screen with no scrolling. Includes single-step Undo (`Z` / `⌘Z` / `↶`) with zero toast interruptions.
 - **🎨 7,298 Illustrated Core Words & Native Dual-Accent Audio**: Private R2 packs stream WebP memory illustrations (tap to open a full-res lightbox), native UK/US word audio, and full-sentence bilingual examples via HTTP Range requests. Words without R2 packs fall back seamlessly to Youdao HTTPS audio and browser speech synthesis.
-- **📊 Permanent Study Heatmap, All-Time Cumulative Curve & Anti-Idle Timer**: Click the **Today N** pill in the top bar for a two-tab stats modal featuring a 26-week study heatmap, an all-time cumulative curve (default tab) plus daily new/review bar charts (`14d / 30d / 90d / All`, dynamically anchored to your earliest study date), and an active focus timer (`<= 60s` interaction window, auto-paused in background tabs). Includes System, Warm Paper, and Deep Ink themes.
+- **📊 Permanent Study Heatmap, All-Time Cumulative Curve & Anti-Idle Timer**: Both the **Today N** pill and the right-side settings button open the two-tab **Stats & Preferences** modal (no redundant theme button in the top bar), featuring a 26-week study heatmap, a cumulative curve (default tab) plus daily new/review bar charts and daily duration (`14d / 30d / 90d / All`, dynamically anchored to your earliest study date), and an active focus timer (`<= 60s` interaction window, auto-paused in background tabs). System, Warm Paper, and Deep Ink themes live inside the modal's Preferences & Shortcuts tab.
 
 <a id="architecture"></a>
 
@@ -116,12 +119,15 @@ pnpm check
 
 # Push to serverless to trigger Cloudflare Workers Builds
 git push origin serverless
+
+# Optional: export full remote D1 backup locally (D1 also includes 30-day Time Travel)
+pnpm exec wrangler d1 export wordsfunny --remote --output=backup.sql
 ```
 
 ### Further Reading
 
-- [Deployment & Data Setup Guide](./deployment.md) (Chinese): prerequisites, `wrangler.jsonc` setup, D1 dictionary & R2 media pack imports, Workers Builds, and Cloudflare Access
-- [Architecture & Upstream Differences](./architecture.md) (Chinese): side-by-side comparison with upstream, D1 read-replica session consistency, D1-free R2 media streaming, and frontend optimizations
+- [Deployment & Data Setup Guide](./deployment.md) (Chinese): prerequisites, `wrangler.jsonc` setup, D1 dictionary & R2 media pack imports, D1 export backups & Time Travel, Workers Builds, and Cloudflare Access
+- [Architecture & Upstream Differences](./architecture.md) (Chinese): side-by-side comparison with upstream, D1 read-replica consistency, `DUE` composite cursor & reverse-lookup queries, build stability fix, D1-free R2 streaming, and Focus Mode flashcard optimizations
 
 <a id="shortcuts"></a>
 
