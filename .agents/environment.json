@@ -1,3 +1,3 @@
 {
-  "install": "mkdir -p \"$HOME/.local/bin\" && corepack enable --install-directory \"$HOME/.local/bin\" pnpm && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH=\"$HOME/.local/bin:$PATH\" corepack pnpm@11.16.0 install --frozen-lockfile"
+  "install": "mkdir -p \"$HOME/.local/bin\" && if command -v corepack >/dev/null 2>&1; then corepack enable --install-directory \"$HOME/.local/bin\" pnpm && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack prepare pnpm@11.16.0 --activate; else npm install -g --prefix \"$HOME/.local\" pnpm@11.16.0; fi && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH=\"$HOME/.local/bin:$PATH\" pnpm install --frozen-lockfile"
 }

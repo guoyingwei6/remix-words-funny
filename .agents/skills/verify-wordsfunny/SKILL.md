@@ -12,9 +12,10 @@ description: 在隔离的本地 D1/R2 环境下验收 WordsFunny Serverless（�
 1. 导出非 root 工具路径并核对版本（推荐 Node 22 LTS；实测 25.2 可构建）：
    ```bash
    export PATH="$HOME/.local/bin:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-   node -v && corepack pnpm@11.16.0 -v
+   node -v && pnpm -v
+   [ "$(pnpm -v)" = "11.16.0" ]
    ```
-   （若本机 Node 25+ 无 `corepack`，可手动改用 `npx --yes pnpm@11.16.0`。）
+   （若 `$HOME/.local/bin/pnpm` 尚未初始化，先按 `.agents/environment.json` 的 `install` 命令安装激活；无 `corepack` 的 Node 25+ 环境会自动改用 `npm install -g --prefix "$HOME/.local" pnpm@11.16.0`。）
 2. 运行非上线预检（`package.json`：`pnpm typecheck && pnpm build:app && wrangler deploy --dry-run`）：
    ```bash
    pnpm run check
